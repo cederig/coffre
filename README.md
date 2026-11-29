@@ -84,27 +84,15 @@ Pour construire le paquet `.deb` en local : `cargo install cargo-deb`, puis `car
 2. Créez et poussez le tag correspondant :
 
    ```sh
-   git tag v0.1.1
-   git push origin v0.1.1
+   git tag v0.1.2
+   git push origin v0.1.2
    ```
 
 Le workflow `.github/workflows/release.yml` lance les tests, compile le zip Windows, le paquet `.deb` (sur Ubuntu 22.04) et le snap (`snap/snapcraft.yaml`, sur Ubuntu 24.04), puis publie les trois fichiers dans la release. Il s'arrête si le tag ne correspond pas à la version de `Cargo.toml`.
 
-### Snap Store (configuration unique)
+### Snap Store
 
-Le workflow publie aussi le snap sur le canal `stable` du Snap Store, à condition que le secret `SNAPCRAFT_STORE_CREDENTIALS` soit défini. Pour le créer :
-
-1. Créez un compte sur [snapcraft.io](https://snapcraft.io), puis installez snapcraft : `sudo snap install snapcraft --classic`.
-2. Réservez le nom : `snapcraft login`, puis `snapcraft register coffre`.
-3. Exportez des identifiants limités à ce snap :
-
-   ```sh
-   snapcraft export-login --snaps=coffre --acls package_access,package_push,package_update,package_release --expires 2027-12-31 -
-   ```
-
-4. Ajoutez la sortie comme secret du dépôt : `gh secret set SNAPCRAFT_STORE_CREDENTIALS` (collez la valeur), ou dans **Settings › Secrets and variables › Actions**.
-
-Pour construire le snap en local : `snapcraft pack` (il utilise LXD, qui doit être installé).
+La publication sur le Snap Store et sa configuration sont décrites dans [SNAP.md](SNAP.md).
 
 ## Fichiers
 
