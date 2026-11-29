@@ -76,6 +76,14 @@ Le script compile en mode release, puis installe pour l'utilisateur courant :
 - l'entrée de menu `fr.cederig.Coffre.desktop`. Ce nom de fichier doit correspondre à l'identifiant de la fenêtre pour que GNOME affiche la bonne icône dans la barre des tâches ;
 - le type MIME `application/x-coffre` (`fr.cederig.Coffre.xml`), pour que les fichiers `.coffre` aient l'icône de l'application et s'ouvrent avec Coffre.
 
+Pour désinstaller :
+
+```sh
+./uninstall.sh
+```
+
+Le script retire le binaire, l'icône, l'entrée de menu et le type MIME. Le coffre et les préférences sont conservés ; supprimez vous-même `~/.local/share/coffre/` et `~/.config/coffre/` si vous n'en avez plus besoin.
+
 Pour construire le paquet `.deb` en local : `cargo install cargo-deb`, puis `cargo deb`. Le paquet est créé dans `target/debian/`. Il dépend de la version de la glibc de la machine qui l'a compilé.
 
 ## Publier une release
