@@ -1,8 +1,8 @@
-# Compile Coffre pour Windows et publie une release GitHub.
-# Déclenchement : pousser un tag de version, par exemple
-#   git tag v0.1.0 && git push origin v0.1.0
-# Un lancement manuel (onglet Actions) compile seulement et garde le zip en artefact.
-name: Release Windows
+# Compile Coffre pour Windows (zip) et Debian/Ubuntu (.deb), puis publie une release GitHub.
+# Déclenchement : pousser un tag de version identique à celle de Cargo.toml, par exemple
+#   git tag v0.1.1 && git push origin v0.1.1
+# Un lancement manuel (onglet Actions) compile seulement et garde les fichiers en artefacts.
+name: Release
 
 on:
   push:
@@ -42,15 +42,55 @@ jobs:
           name: coffre-windows-x64
           path: ${{ steps.package.outputs.zip }}
 
+  deb:
+    # Ubuntu 22.04 : glibc 2.35, le paquet s'installe donc aussi sur les distributions plus anciennes.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+
+      - name: Tests
+        run: cargo test --release --locked
+
+      - name: Paquet .deb
+        run: cargo deb --locked
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coffre-deb-amd64
+          path: target/debian/*.deb
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, deb]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Vérification de la version
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Le tag $GITHUB_REF_NAME ne correspond pas à la version v$version de Cargo.toml"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Publication de la release
-        if: github.ref_type == 'tag'
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view $env:GITHUB_REF_NAME 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:GITHUB_REF_NAME "${{ steps.package.outputs.zip }}" --clobber
-          } else {
-            gh release create $env:GITHUB_REF_NAME "${{ steps.package.outputs.zip }}" --title "Coffre $env:GITHUB_REF_NAME" --generate-notes
-          }
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "Coffre $GITHUB_REF_NAME" --generate-notes
+          fi

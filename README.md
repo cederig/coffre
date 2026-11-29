@@ -1,5 +1,6 @@
 # Coffre
-Gestionnaire de mots de passe pour Linux, écrit en Rust avec [iced](https://iced.rs) 0.14.
+
+Gestionnaire de mots de passe pour Linux et Windows, écrit en Rust avec [iced](https://iced.rs) 0.14.
 
 ## Fonctionnalités
 
@@ -26,35 +27,52 @@ Gestionnaire de mots de passe pour Linux, écrit en Rust avec [iced](https://ice
 | `Ctrl+L` | Verrouiller |
 | `Échap` | Annuler / fermer |
 
-## Compilation et installation
+## Installation
 
-### Linux
+Les versions compilées sont sur la page [Releases](https://github.com/cederig/coffre/releases) du dépôt.
+
+### Debian, Ubuntu et dérivées
+
+Téléchargez `coffre_<version>-1_amd64.deb`, puis :
+
+```sh
+sudo apt install ./coffre_<version>-1_amd64.deb
+```
+
+Le paquet installe le binaire `/usr/bin/coffre`, l'entrée de menu, l'icône et le type MIME : les fichiers `.coffre` s'ouvrent par double-clic. Il fonctionne sur Ubuntu 22.04 et Debian 12, ainsi que sur les versions plus récentes. Pour le désinstaller : `sudo apt remove coffre`. Vos coffres ne sont pas supprimés.
+
+### Windows
+
+Téléchargez `coffre-<version>-windows-x64.zip`, décompressez-le et lancez `coffre.exe`. Aucune installation n'est nécessaire.
+
+L'exécutable n'est pas signé : au premier lancement, Windows SmartScreen peut afficher « Windows a protégé votre ordinateur ». Cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Pour ouvrir un fichier `.coffre` par double-clic, utilisez **Ouvrir avec…** et choisissez `coffre.exe`.
+
+### Depuis les sources (Linux)
 
 ```sh
 ./install.sh
 ```
 
-Le script compile en mode release, puis installe :
+Le script compile en mode release, puis installe pour l'utilisateur courant :
 
 - le binaire dans `~/.local/bin` ;
 - l'icône dans `~/.local/share/icons` ;
 - l'entrée de menu `fr.cederig.Coffre.desktop`. Ce nom de fichier doit correspondre à l'identifiant de la fenêtre pour que GNOME affiche la bonne icône dans la barre des tâches ;
-- le type MIME `application/x-coffre` (`fr.cederig.Coffre.xml`). Les fichiers `.coffre` ont ainsi l'icône de l'application et s'ouvrent avec Coffre.
+- le type MIME `application/x-coffre` (`fr.cederig.Coffre.xml`), pour que les fichiers `.coffre` aient l'icône de l'application et s'ouvrent avec Coffre.
 
-### Windows
+Pour construire le paquet `.deb` en local : `cargo install cargo-deb`, puis `cargo deb`. Le paquet est créé dans `target/debian/`. Il dépend de la version de la glibc de la machine qui l'a compilé.
 
-Téléchargez `coffre-<version>-windows-x64.zip` depuis la page **Releases** du dépôt, décompressez-le et lancez `coffre.exe`. Aucune installation n'est nécessaire.
+## Publier une release
 
-L'exécutable n'est pas signé : au premier lancement, Windows SmartScreen peut afficher « Windows a protégé votre ordinateur ». Cliquez sur **Informations complémentaires**, puis **Exécuter quand même**.
+1. Mettez à jour `version` dans `Cargo.toml`, puis commitez.
+2. Créez et poussez le tag correspondant :
 
-### Publier une release
+   ```sh
+   git tag v0.1.1
+   git push origin v0.1.1
+   ```
 
-Le workflow `.github/workflows/release.yml` compile et teste Coffre sous Windows, puis publie le zip dans une release GitHub. Il se déclenche quand on pousse un tag de version :
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
+Le workflow `.github/workflows/release.yml` lance les tests, compile le zip Windows et le paquet `.deb` (sur Ubuntu 22.04), puis publie les deux fichiers dans la release. Il s'arrête si le tag ne correspond pas à la version de `Cargo.toml`.
 
 ## Fichiers
 

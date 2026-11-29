@@ -1,7 +1,9 @@
 [package]
 name = "coffre"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
+description = "Gestionnaire de mots de passe chiffré, simple et agréable"
+repository = "https://github.com/cederig/coffre"
 
 [dependencies]
 argon2 = "0.5"
@@ -25,3 +27,23 @@ strip = true
 
 [build-dependencies]
 winresource = "0.1.34"
+
+# Paquet Debian/Ubuntu : cargo deb
+[package.metadata.deb]
+maintainer = "Cederig <cederig@users.noreply.github.com>"
+section = "utils"
+extended-description = """\
+Coffre garde vos identifiants dans un fichier chiffré (Argon2id + XChaCha20-Poly1305) : \
+catégories, générateur de mots de passe, jauge de robustesse, export et import .coffre, \
+presse-papiers effacé automatiquement et verrouillage après inactivité."""
+# Les bibliothèques graphiques sont chargées à l'exécution : $auto ne voit que la libc.
+depends = "$auto, libxkbcommon0"
+recommends = "libvulkan1, libegl1, xdg-desktop-portal"
+assets = [
+    ["target/release/coffre", "usr/bin/", "755"],
+    ["fr.cederig.Coffre.desktop", "usr/share/applications/", "644"],
+    ["assets/fr.cederig.Coffre.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["assets/fr.cederig.Coffre.svg", "usr/share/icons/hicolor/scalable/mimetypes/application-x-coffre.svg", "644"],
+    ["fr.cederig.Coffre.xml", "usr/share/mime/packages/", "644"],
+    ["README.md", "usr/share/doc/coffre/", "644"],
+]
