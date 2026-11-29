@@ -81,6 +81,10 @@ jobs:
         # sudo réinitialise le PATH sans /snap/bin : les build-snaps (rustup) seraient introuvables.
         run: sudo env PATH="/snap/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" snapcraft pack --destructive-mode
 
+      - name: Journal snapcraft
+        if: failure()
+        run: sudo sh -c 'tail -n 150 /root/.local/state/snapcraft/log/*.log'
+
       - uses: actions/upload-artifact@v7
         with:
           name: coffre-snap-amd64
