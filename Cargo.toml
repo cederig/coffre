@@ -1,0 +1,24 @@
+[package]
+name = "coffre"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4.45", features = ["serde"] }
+directories = "6.0.0"
+iced = { version = "0.14", features = ["tokio", "svg"] }
+rand = "0.8"
+resvg = { version = "0.45", default-features = false }
+rfd = "0.17.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+zeroize = { version = "1.9.2", features = ["derive"] }
+zxcvbn = { version = "3.1.1", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

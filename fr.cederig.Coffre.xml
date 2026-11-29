@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-coffre">
+    <comment>Coffre chiffré</comment>
+    <icon name="fr.cederig.Coffre"/>
+    <glob pattern="*.coffre"/>
+    <magic priority="60">
+      <match type="string" offset="0" value="COFFRE\0"/>
+    </magic>
+  </mime-type>
+</mime-info>

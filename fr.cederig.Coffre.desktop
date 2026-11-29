@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Coffre
+Comment=Gestionnaire de mots de passe chiffré
+Exec=coffre %f
+Icon=fr.cederig.Coffre
+Terminal=false
+Categories=Utility;Security;
+MimeType=application/x-coffre;
+Keywords=mot de passe;password;coffre;vault;
+StartupWMClass=fr.cederig.Coffre

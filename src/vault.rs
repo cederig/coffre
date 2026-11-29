@@ -1,0 +1,431 @@
+//! Modèle de données du coffre et persistance sur disque.
+
+use crate::crypto::{self, CryptoError, MasterKey};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+use zeroize::Zeroize;
+
+/// Version actuelle du format du coffre (2 : catégories personnalisables).
+const VAULT_VERSION: u32 = 2;
+
+pub const MAX_CATEGORY_NAME: usize = 32;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Category {
+    pub id: Uuid,
+    pub name: String,
+    /// Index dans la palette de couleurs des catégories.
+    #[serde(default)]
+    pub color: u8,
+}
+
+/// Catégories proposées à la création d'un coffre. L'ordre correspond à `LegacyCategory`.
+const DEFAULT_CATEGORIES: [(&str, u8); 8] = [
+    ("Sites web", 4),
+    ("E-mail", 6),
+    ("Banque", 1),
+    ("Réseaux sociaux", 5),
+    ("Travail", 0),
+    ("Jeux", 3),
+    ("Wi-Fi", 7),
+    ("Autre", 8),
+];
+
+fn default_categories() -> Vec<Category> {
+    DEFAULT_CATEGORIES
+        .iter()
+        .map(|(name, color)| Category {
+            id: Uuid::new_v4(),
+            name: name.to_string(),
+            color: *color,
+        })
+        .collect()
+}
+
+/// Catégories fixes du format v1, converties au chargement.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum LegacyCategory {
+    Web,
+    Email,
+    Banque,
+    Social,
+    Travail,
+    Jeux,
+    Wifi,
+    Autre,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: Uuid,
+    pub title: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, rename = "category_id")]
+    pub category: Option<Uuid>,
+    /// Champ `category` du format v1, lu uniquement pour la migration.
+    #[serde(default, rename = "category", skip_serializing)]
+    pub legacy_category: Option<LegacyCategory>,
+    #[serde(default)]
+    pub favorite: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub password_changed_at: Option<DateTime<Utc>>,
+}
+
+impl Entry {
+    pub fn matches(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let q = query.to_lowercase();
+        [&self.title, &self.username, &self.url, &self.description]
+            .iter()
+            .any(|field| field.to_lowercase().contains(&q))
+            || self.tags.iter().any(|t| t.to_lowercase().contains(&q))
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Vault {
+    pub version: u32,
+    #[serde(default)]
+    pub categories: Vec<Category>,
+    pub entries: Vec<Entry>,
+}
+
+impl Vault {
+    pub fn new() -> Self {
+        Self {
+            version: VAULT_VERSION,
+            categories: default_categories(),
+            entries: Vec::new(),
+        }
+    }
+
+    /// Convertit un coffre v1 (catégories fixes) vers le format actuel.
+    fn migrate(&mut self) {
+        if self.version >= VAULT_VERSION {
+            return;
+        }
+        if self.categories.is_empty() {
+            self.categories = default_categories();
+        }
+        for entry in &mut self.entries {
+            if let Some(legacy) = entry.legacy_category.take() {
+                entry.category = self.categories.get(legacy as usize).map(|c| c.id);
+            }
+        }
+        self.version = VAULT_VERSION;
+    }
+
+    pub fn category(&self, id: Uuid) -> Option<&Category> {
+        self.categories.iter().find(|c| c.id == id)
+    }
+
+    /// Catégories triées par nom.
+    pub fn sorted_categories(&self) -> Vec<&Category> {
+        let mut categories: Vec<&Category> = self.categories.iter().collect();
+        categories.sort_by_key(|c| c.name.to_lowercase());
+        categories
+    }
+
+    /// Vérifie qu'un nom de catégorie est valide et libre (en ignorant `except`).
+    pub fn validate_category_name(&self, name: &str, except: Option<Uuid>) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("Donnez un nom à la catégorie".into());
+        }
+        if name.chars().count() > MAX_CATEGORY_NAME {
+            return Err(format!(
+                "Le nom ne doit pas dépasser {MAX_CATEGORY_NAME} caractères"
+            ));
+        }
+        let taken = self
+            .categories
+            .iter()
+            .any(|c| Some(c.id) != except && c.name.to_lowercase() == name.to_lowercase());
+        if taken {
+            return Err("Une catégorie porte déjà ce nom".into());
+        }
+        Ok(())
+    }
+
+    pub fn upsert_category(&mut self, category: Category) {
+        match self.categories.iter_mut().find(|c| c.id == category.id) {
+            Some(existing) => *existing = category,
+            None => self.categories.push(category),
+        }
+    }
+
+    /// Supprime une catégorie ; ses entrées se retrouvent sans catégorie.
+    pub fn remove_category(&mut self, id: Uuid) {
+        self.categories.retain(|c| c.id != id);
+        for entry in &mut self.entries {
+            if entry.category == Some(id) {
+                entry.category = None;
+            }
+        }
+    }
+
+    pub fn get(&self, id: Uuid) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.id == id)
+    }
+
+    pub fn upsert(&mut self, entry: Entry) {
+        match self.entries.iter_mut().find(|e| e.id == entry.id) {
+            Some(existing) => *existing = entry,
+            None => self.entries.push(entry),
+        }
+    }
+
+    pub fn remove(&mut self, id: Uuid) {
+        self.entries.retain(|e| e.id != id);
+    }
+
+    /// Fusionne les entrées d'un autre coffre. Une entrée existante n'est remplacée
+    /// que si la version importée est plus récente. Renvoie (ajoutées, mises à jour).
+    pub fn merge(&mut self, other: Vault) -> (usize, usize) {
+        // Les catégories importées sont rapprochées par identifiant, puis par nom.
+        let mut remap = std::collections::HashMap::new();
+        for category in &other.categories {
+            if self.category(category.id).is_some() {
+                continue;
+            }
+            let same_name = self
+                .categories
+                .iter()
+                .find(|c| c.name.to_lowercase() == category.name.to_lowercase());
+            match same_name {
+                Some(existing) => {
+                    remap.insert(category.id, existing.id);
+                }
+                None => self.categories.push(category.clone()),
+            }
+        }
+
+        let (mut added, mut updated) = (0, 0);
+        for entry in other.entries.iter() {
+            let mut entry = entry.clone();
+            entry.category = entry
+                .category
+                .map(|id| remap.get(&id).copied().unwrap_or(id))
+                .filter(|id| self.category(*id).is_some());
+
+            match self.entries.iter_mut().find(|e| e.id == entry.id) {
+                Some(existing) if entry.updated_at > existing.updated_at => {
+                    *existing = entry;
+                    updated += 1;
+                }
+                Some(_) => {}
+                None => {
+                    self.entries.push(entry);
+                    added += 1;
+                }
+            }
+        }
+        (added, updated)
+    }
+
+    pub fn encrypt(&self, key: &MasterKey) -> Vec<u8> {
+        let mut json = serde_json::to_vec(self).expect("sérialisation du coffre");
+        let sealed = key.seal(&json);
+        json.zeroize();
+        sealed
+    }
+
+    pub fn decrypt(password: &str, data: &[u8]) -> Result<(Vault, MasterKey), CryptoError> {
+        let (key, mut plain) = crypto::open(password, data)?;
+        let vault = serde_json::from_slice::<Vault>(&plain).map_err(|_| CryptoError::InvalidFormat);
+        plain.zeroize();
+        let mut vault = vault?;
+        vault.migrate();
+        Ok((vault, key))
+    }
+}
+
+/// Emplacement par défaut : `~/.local/share/coffre/main.coffre`.
+pub fn default_path() -> PathBuf {
+    directories::ProjectDirs::from("fr", "cederig", "coffre")
+        .map(|dirs| dirs.data_dir().join("main.coffre"))
+        .unwrap_or_else(|| PathBuf::from("main.coffre"))
+}
+
+/// Écriture atomique (fichier temporaire + renommage), lisible uniquement par l'utilisateur.
+pub fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub dark: bool,
+    pub auto_lock_minutes: u32,
+    /// Taille de la fenêtre au dernier lancement (largeur, hauteur).
+    pub window: Option<(f32, f32)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            dark: true,
+            auto_lock_minutes: 5,
+            window: None,
+        }
+    }
+}
+
+impl Settings {
+    fn path() -> Option<PathBuf> {
+        directories::ProjectDirs::from("fr", "cederig", "coffre")
+            .map(|dirs| dirs.config_dir().join("settings.json"))
+    }
+
+    pub fn load() -> Self {
+        Self::path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Some(path) = Self::path() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(path, serde_json::to_vec_pretty(self).unwrap_or_default());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(title: &str, category: Option<Uuid>) -> Entry {
+        let now = Utc::now();
+        Entry {
+            id: Uuid::new_v4(),
+            title: title.into(),
+            username: String::new(),
+            password: String::new(),
+            url: String::new(),
+            description: String::new(),
+            tags: Vec::new(),
+            category,
+            legacy_category: None,
+            favorite: false,
+            created_at: now,
+            updated_at: now,
+            password_changed_at: None,
+        }
+    }
+
+    #[test]
+    fn migrates_v1_fixed_categories() {
+        let json = r#"{"version":1,"entries":[{"id":"6f1c1b4e-8f0a-4c56-9f55-2d1f0d7a1b11","title":"Banque","category":"Banque","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]}"#;
+        let mut vault: Vault = serde_json::from_str(json).unwrap();
+        vault.migrate();
+
+        assert_eq!(vault.version, VAULT_VERSION);
+        assert_eq!(vault.categories.len(), DEFAULT_CATEGORIES.len());
+        let category = vault.category(vault.entries[0].category.unwrap()).unwrap();
+        assert_eq!(category.name, "Banque");
+
+        let saved = serde_json::to_string(&vault).unwrap();
+        assert!(saved.contains("category_id"));
+        assert!(!saved.contains(r#""category":"#));
+    }
+
+    #[test]
+    fn removing_a_category_keeps_its_entries() {
+        let mut vault = Vault::new();
+        let id = vault.categories[0].id;
+        vault.entries.push(entry("GitHub", Some(id)));
+
+        vault.remove_category(id);
+
+        assert!(vault.category(id).is_none());
+        assert_eq!(vault.entries.len(), 1);
+        assert_eq!(vault.entries[0].category, None);
+    }
+
+    #[test]
+    fn category_names_are_unique_ignoring_case() {
+        let vault = Vault::new();
+        let banque = vault.categories.iter().find(|c| c.name == "Banque").unwrap();
+        assert!(vault.validate_category_name("banque", None).is_err());
+        assert!(vault.validate_category_name("Banque", Some(banque.id)).is_ok());
+        assert!(vault.validate_category_name("", None).is_err());
+        assert!(vault.validate_category_name("Santé", None).is_ok());
+    }
+
+    #[test]
+    fn merge_matches_categories_by_name() {
+        let mut local = Vault::new();
+        let mut imported = Vault::new();
+        let imported_banque = imported.categories.iter().find(|c| c.name == "Banque").unwrap().id;
+        let custom = Category {
+            id: Uuid::new_v4(),
+            name: "Santé".into(),
+            color: 2,
+        };
+        imported.categories.push(custom.clone());
+        imported.entries.push(entry("Compte", Some(imported_banque)));
+        imported.entries.push(entry("Mutuelle", Some(custom.id)));
+
+        let (added, _) = local.merge(imported);
+
+        assert_eq!(added, 2);
+        let local_banque = local.categories.iter().find(|c| c.name == "Banque").unwrap().id;
+        assert_eq!(local.entries[0].category, Some(local_banque));
+        assert_eq!(local.entries[1].category, Some(custom.id));
+        assert_eq!(local.categories.len(), DEFAULT_CATEGORIES.len() + 1);
+    }
+
+    #[test]
+    fn export_with_separate_password() {
+        let mut vault = Vault::new();
+        vault.upsert(entry("Banque", None));
+        let master = MasterKey::create("mot de passe maître").unwrap();
+        let export = vault.encrypt(&MasterKey::create("mot de passe export").unwrap());
+
+        assert!(Vault::decrypt("mot de passe maître", &export).is_err());
+        let (imported, _) = Vault::decrypt("mot de passe export", &export).unwrap();
+        assert_eq!(imported.entries.len(), 1);
+        assert!(Vault::decrypt("mot de passe maître", &vault.encrypt(&master)).is_ok());
+    }
+}
