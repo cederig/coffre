@@ -1,0 +1,46 @@
+name: coffre
+title: Coffre
+summary: Gestionnaire de mots de passe chiffré, simple et agréable
+description: |
+  Coffre garde vos identifiants dans un fichier chiffré (Argon2id + XChaCha20-Poly1305).
+
+  - Entrées avec titre, identifiant, mot de passe, URL, description, tags et catégorie
+  - Catégories personnalisables, favoris et recherche instantanée
+  - Générateur de mots de passe et jauge de robustesse réaliste (zxcvbn)
+  - Export et import de fichiers .coffre, avec un mot de passe d'export optionnel
+  - Presse-papiers effacé après 30 secondes, verrouillage automatique
+  - Thèmes sombre et clair
+
+  Le coffre est stocké dans ~/snap/coffre/common/data/main.coffre.
+icon: assets/fr.cederig.Coffre.svg
+# La version est lue dans Cargo.toml (voir override-pull).
+adopt-info: coffre
+base: core24
+grade: stable
+confinement: strict
+
+platforms:
+  amd64:
+
+apps:
+  coffre:
+    command: bin/coffre
+    # Bibliothèques graphiques, polices, Wayland/X11, GPU et portails (sélecteur de fichiers).
+    extensions: [gnome]
+    common-id: fr.cederig.Coffre
+    desktop: usr/share/applications/fr.cederig.Coffre.desktop
+
+parts:
+  coffre:
+    plugin: rust
+    source: .
+    rust-channel: stable
+    override-pull: |
+      craftctl default
+      craftctl set version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+    override-build: |
+      craftctl default
+      # Entrée de menu : icône du snap à la place de celle du thème hicolor.
+      install -d "$CRAFT_PART_INSTALL/usr/share/applications"
+      sed 's|^Icon=.*|Icon=${SNAP}/meta/gui/icon.svg|' fr.cederig.Coffre.desktop \
+        > "$CRAFT_PART_INSTALL/usr/share/applications/fr.cederig.Coffre.desktop"

@@ -260,10 +260,21 @@ impl Vault {
     }
 }
 
-/// Emplacement par défaut : `~/.local/share/coffre/main.coffre`.
+/// Dossier de l'application. Dans un snap, `$SNAP_USER_COMMON/<sub>` : ce dossier est partagé
+/// par toutes les révisions, alors que les données versionnées seraient restaurées par un
+/// `snap revert` (le coffre reviendrait à une ancienne version).
+fn app_dir(sub: &str, pick: fn(&directories::ProjectDirs) -> &Path) -> Option<PathBuf> {
+    if let Some(common) = std::env::var_os("SNAP_USER_COMMON") {
+        return Some(PathBuf::from(common).join(sub));
+    }
+    directories::ProjectDirs::from("fr", "cederig", "coffre").map(|dirs| pick(&dirs).to_path_buf())
+}
+
+/// Emplacement par défaut : `~/.local/share/coffre/main.coffre`
+/// (`~/snap/coffre/common/data/main.coffre` dans un snap).
 pub fn default_path() -> PathBuf {
-    directories::ProjectDirs::from("fr", "cederig", "coffre")
-        .map(|dirs| dirs.data_dir().join("main.coffre"))
+    app_dir("data", directories::ProjectDirs::data_dir)
+        .map(|dir| dir.join("main.coffre"))
         .unwrap_or_else(|| PathBuf::from("main.coffre"))
 }
 
@@ -310,8 +321,7 @@ impl Default for Settings {
 
 impl Settings {
     fn path() -> Option<PathBuf> {
-        directories::ProjectDirs::from("fr", "cederig", "coffre")
-            .map(|dirs| dirs.config_dir().join("settings.json"))
+        app_dir("config", directories::ProjectDirs::config_dir).map(|dir| dir.join("settings.json"))
     }
 
     pub fn load() -> Self {

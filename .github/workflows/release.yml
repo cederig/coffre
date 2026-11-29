@@ -1,4 +1,5 @@
-# Compile Coffre pour Windows (zip) et Debian/Ubuntu (.deb), puis publie une release GitHub.
+# Compile Coffre pour Windows (zip), Debian/Ubuntu (.deb) et snap, puis publie une release GitHub.
+# Le snap est aussi publié sur le Snap Store si le secret SNAPCRAFT_STORE_CREDENTIALS existe.
 # Déclenchement : pousser un tag de version identique à celle de Cargo.toml, par exemple
 #   git tag v0.1.1 && git push origin v0.1.1
 # Un lancement manuel (onglet Actions) compile seulement et garde les fichiers en artefacts.
@@ -65,9 +66,32 @@ jobs:
           name: coffre-deb-amd64
           path: target/debian/*.deb
 
+  snap:
+    # Même version d'Ubuntu que la base core24 : construction directe, sans LXD.
+    runs-on: ubuntu-24.04
+    env:
+      SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Installation de snapcraft
+        run: sudo snap install snapcraft --classic
+
+      - name: Construction du snap
+        run: sudo snapcraft pack --destructive-mode
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coffre-snap-amd64
+          path: "*.snap"
+
+      - name: Publication sur le Snap Store
+        if: github.ref_type == 'tag' && env.SNAPCRAFT_STORE_CREDENTIALS != ''
+        run: snapcraft upload --release=stable *.snap
+
   release:
     if: github.ref_type == 'tag'
-    needs: [windows, deb]
+    needs: [windows, deb, snap]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

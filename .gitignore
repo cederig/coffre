@@ -1,2 +1,8 @@
 /target
 .idea/
+
+# snapcraft
+*.snap
+/parts/
+/stage/
+/prime/

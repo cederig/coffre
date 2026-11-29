@@ -41,6 +41,22 @@ sudo apt install ./coffre_<version>-1_amd64.deb
 
 Le paquet installe le binaire `/usr/bin/coffre`, l'entrée de menu, l'icône et le type MIME : les fichiers `.coffre` s'ouvrent par double-clic. Il fonctionne sur Ubuntu 22.04 et Debian 12, ainsi que sur les versions plus récentes. Pour le désinstaller : `sudo apt remove coffre`. Vos coffres ne sont pas supprimés.
 
+### Snap
+
+Depuis le Snap Store :
+
+```sh
+sudo snap install coffre
+```
+
+Ou depuis le fichier `coffre_<version>_amd64.snap` d'une release (non signé par le Store, d'où `--dangerous`) :
+
+```sh
+sudo snap install --dangerous ./coffre_<version>_amd64.snap
+```
+
+Le snap est confiné : il n'accède à vos fichiers qu'à travers le sélecteur de fichiers (import et export). Les fichiers `.coffre` ne s'ouvrent pas par double-clic, car un snap ne peut pas déclarer de type MIME.
+
 ### Windows
 
 Téléchargez `coffre-<version>-windows-x64.zip`, décompressez-le et lancez `coffre.exe`. Aucune installation n'est nécessaire.
@@ -72,14 +88,33 @@ Pour construire le paquet `.deb` en local : `cargo install cargo-deb`, puis `car
    git push origin v0.1.1
    ```
 
-Le workflow `.github/workflows/release.yml` lance les tests, compile le zip Windows et le paquet `.deb` (sur Ubuntu 22.04), puis publie les deux fichiers dans la release. Il s'arrête si le tag ne correspond pas à la version de `Cargo.toml`.
+Le workflow `.github/workflows/release.yml` lance les tests, compile le zip Windows, le paquet `.deb` (sur Ubuntu 22.04) et le snap (`snap/snapcraft.yaml`, sur Ubuntu 24.04), puis publie les trois fichiers dans la release. Il s'arrête si le tag ne correspond pas à la version de `Cargo.toml`.
+
+### Snap Store (configuration unique)
+
+Le workflow publie aussi le snap sur le canal `stable` du Snap Store, à condition que le secret `SNAPCRAFT_STORE_CREDENTIALS` soit défini. Pour le créer :
+
+1. Créez un compte sur [snapcraft.io](https://snapcraft.io), puis installez snapcraft : `sudo snap install snapcraft --classic`.
+2. Réservez le nom : `snapcraft login`, puis `snapcraft register coffre`.
+3. Exportez des identifiants limités à ce snap :
+
+   ```sh
+   snapcraft export-login --snaps=coffre --acls package_access,package_push,package_update,package_release --expires 2027-12-31 -
+   ```
+
+4. Ajoutez la sortie comme secret du dépôt : `gh secret set SNAPCRAFT_STORE_CREDENTIALS` (collez la valeur), ou dans **Settings › Secrets and variables › Actions**.
+
+Pour construire le snap en local : `snapcraft pack` (il utilise LXD, qui doit être installé).
 
 ## Fichiers
 
-| | Linux | Windows |
+| | Coffre | Préférences |
 |---|---|---|
-| Coffre | `~/.local/share/coffre/main.coffre` | `%APPDATA%\cederig\coffre\data\main.coffre` |
-| Préférences | `~/.config/coffre/settings.json` | `%APPDATA%\cederig\coffre\config\settings.json` |
+| Linux (`.deb`, sources) | `~/.local/share/coffre/main.coffre` | `~/.config/coffre/settings.json` |
+| Snap | `~/snap/coffre/common/data/main.coffre` | `~/snap/coffre/common/config/settings.json` |
+| Windows | `%APPDATA%\cederig\coffre\data\main.coffre` | `%APPDATA%\cederig\coffre\config\settings.json` |
+
+Dans le snap, le coffre est placé dans `common`, un dossier partagé par toutes les révisions : un `snap revert` ne ramène donc pas une ancienne version du coffre.
 
 Le coffre a le même format que les exports. Il est écrit de façon atomique ; sous Linux, ses permissions sont `0600`. Les préférences contiennent le thème, le délai de verrouillage et la taille de la fenêtre.
 
