@@ -74,12 +74,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Installation de snapcraft
-        run: sudo snap install snapcraft --classic
+      - name: Installation de snapcraft et rustup
+        # snapcraft ne cherche pas dans /snap/bin : rustup doit aussi être accessible dans /usr/bin.
+        run: |
+          sudo snap install snapcraft --classic
+          sudo snap install rustup --classic
+          sudo ln -sf /snap/bin/rustup /usr/bin/rustup
 
       - name: Construction du snap
-        # sudo réinitialise le PATH sans /snap/bin : les build-snaps (rustup) seraient introuvables.
-        run: sudo env PATH="/snap/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" snapcraft pack --destructive-mode
+        run: sudo snapcraft pack --destructive-mode
 
       - name: Journal snapcraft
         if: failure()
