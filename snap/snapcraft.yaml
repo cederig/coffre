@@ -16,6 +16,11 @@ icon: assets/fr.cederig.Coffre.svg
 # La version est lue dans Cargo.toml (voir override-pull).
 adopt-info: coffre
 base: core24
+license: MIT
+contact: https://github.com/cederig/coffre
+source-code: https://github.com/cederig/coffre
+issues: https://github.com/cederig/coffre/issues
+website: https://github.com/cederig/coffre
 grade: stable
 confinement: strict
 

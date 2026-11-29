@@ -107,3 +107,7 @@ Dans le snap, le coffre est placé dans `common`, un dossier partagé par toutes
 Le coffre a le même format que les exports. Il est écrit de façon atomique ; sous Linux, ses permissions sont `0600`. Les préférences contiennent le thème, le délai de verrouillage et la taille de la fenêtre.
 
 Le mot de passe maître ne peut pas être récupéré. Pensez à exporter régulièrement une sauvegarde.
+
+## Licence
+
+Coffre est distribué sous licence MIT (voir [LICENSE](LICENSE)).
