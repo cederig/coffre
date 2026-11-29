@@ -75,11 +75,14 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Installation de snapcraft et rustup
-        # snapcraft ne cherche pas dans /snap/bin : rustup doit aussi être accessible dans /usr/bin.
+        # Le plugin rust a besoin de rustup. Celui du snap (/snap/bin) n'est pas utilisable depuis
+        # snapcraft en mode destructif : on installe rustup pour root et on l'expose dans /usr/bin.
         run: |
           sudo snap install snapcraft --classic
-          sudo snap install rustup --classic
-          sudo ln -sf /snap/bin/rustup /usr/bin/rustup
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sudo -H sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          sudo ln -sf /root/.cargo/bin/rustup /usr/bin/rustup
+          sudo -H rustup --version
 
       - name: Construction du snap
         run: sudo snapcraft pack --destructive-mode

@@ -35,7 +35,6 @@ parts:
     plugin: rust
     source: .
     rust-channel: stable
-    build-snaps: [rustup]
     override-pull: |
       craftctl default
       craftctl set version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
