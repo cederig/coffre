@@ -28,6 +28,8 @@ Gestionnaire de mots de passe pour Linux, écrit en Rust avec [iced](https://ice
 
 ## Compilation et installation
 
+### Linux
+
 ```sh
 ./install.sh
 ```
@@ -39,9 +41,28 @@ Le script compile en mode release, puis installe :
 - l'entrée de menu `fr.cederig.Coffre.desktop`. Ce nom de fichier doit correspondre à l'identifiant de la fenêtre pour que GNOME affiche la bonne icône dans la barre des tâches ;
 - le type MIME `application/x-coffre` (`fr.cederig.Coffre.xml`). Les fichiers `.coffre` ont ainsi l'icône de l'application et s'ouvrent avec Coffre.
 
+### Windows
+
+Téléchargez `coffre-<version>-windows-x64.zip` depuis la page **Releases** du dépôt, décompressez-le et lancez `coffre.exe`. Aucune installation n'est nécessaire.
+
+L'exécutable n'est pas signé : au premier lancement, Windows SmartScreen peut afficher « Windows a protégé votre ordinateur ». Cliquez sur **Informations complémentaires**, puis **Exécuter quand même**.
+
+### Publier une release
+
+Le workflow `.github/workflows/release.yml` compile et teste Coffre sous Windows, puis publie le zip dans une release GitHub. Il se déclenche quand on pousse un tag de version :
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 ## Fichiers
 
-- Coffre : `~/.local/share/coffre/main.coffre` (permissions `0600`, écriture atomique). Il a le même format que les exports.
-- Préférences (thème, délai de verrouillage, taille de la fenêtre) : `~/.config/coffre/settings.json`
+| | Linux | Windows |
+|---|---|---|
+| Coffre | `~/.local/share/coffre/main.coffre` | `%APPDATA%\cederig\coffre\data\main.coffre` |
+| Préférences | `~/.config/coffre/settings.json` | `%APPDATA%\cederig\coffre\config\settings.json` |
+
+Le coffre a le même format que les exports. Il est écrit de façon atomique ; sous Linux, ses permissions sont `0600`. Les préférences contiennent le thème, le délai de verrouillage et la taille de la fenêtre.
 
 Le mot de passe maître ne peut pas être récupéré. Pensez à exporter régulièrement une sauvegarde.

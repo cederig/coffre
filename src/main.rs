@@ -1,3 +1,6 @@
+// Sous Windows, pas de console ouverte à côté de la fenêtre.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod crypto;
 mod generator;
@@ -7,8 +10,9 @@ mod vault;
 
 use iced::{Size, window};
 
-/// Identifiant de l'application : il doit correspondre au nom du fichier `.desktop`
+/// Identifiant de l'application (Linux) : il doit correspondre au nom du fichier `.desktop`
 /// pour que GNOME associe la fenêtre à son icône.
+#[cfg(target_os = "linux")]
 const APP_ID: &str = "fr.cederig.Coffre";
 
 const DEFAULT_SIZE: Size = Size::new(1200.0, 900.0);
@@ -25,10 +29,7 @@ fn main() -> iced::Result {
             size: initial_size(),
             min_size: Some(MIN_SIZE),
             icon: window_icon(),
-            platform_specific: window::settings::PlatformSpecific {
-                application_id: APP_ID.into(),
-                ..Default::default()
-            },
+            platform_specific: platform_specific(),
             ..Default::default()
         })
         .centered()
@@ -43,7 +44,20 @@ fn initial_size() -> Size {
         .unwrap_or(DEFAULT_SIZE)
 }
 
-/// Icône de fenêtre (utilisée sous X11 ; sous Wayland, GNOME lit celle du `.desktop`).
+#[cfg(target_os = "linux")]
+fn platform_specific() -> window::settings::PlatformSpecific {
+    window::settings::PlatformSpecific {
+        application_id: APP_ID.into(),
+        ..Default::default()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_specific() -> window::settings::PlatformSpecific {
+    Default::default()
+}
+
+/// Icône de fenêtre (X11 et Windows ; sous Wayland, GNOME lit celle du `.desktop`).
 fn window_icon() -> Option<window::Icon> {
     const SIZE: u32 = 128;
     let tree = resvg::usvg::Tree::from_data(ICON_SVG, &Default::default()).ok()?;

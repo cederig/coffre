@@ -595,7 +595,7 @@ impl App {
                 let url = normalize_url(&url);
                 if !(url.starts_with("https://") || url.starts_with("http://")) {
                     notify(toast, "Seuls les liens http(s) peuvent être ouverts", ERROR, Icon::Alert);
-                } else if std::process::Command::new("xdg-open").arg(&url).spawn().is_err() {
+                } else if open_browser(&url).is_err() {
                     notify(toast, "Impossible d'ouvrir le navigateur", ERROR, Icon::Alert);
                 }
             }
@@ -2472,6 +2472,21 @@ fn strength_meter<'a>(password: &str, user_inputs: &[&str]) -> Element<'a, Messa
         );
     }
     meter.into()
+}
+
+/// Ouvre un lien dans le navigateur par défaut, sans passer par un shell.
+fn open_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(url).spawn().map(|_| ())
 }
 
 fn error_message<'a>(error: Option<&str>) -> Element<'a, Message> {

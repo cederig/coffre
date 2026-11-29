@@ -1,0 +1,56 @@
+# Compile Coffre pour Windows et publie une release GitHub.
+# Déclenchement : pousser un tag de version, par exemple
+#   git tag v0.1.0 && git push origin v0.1.0
+# Un lancement manuel (onglet Actions) compile seulement et garde le zip en artefact.
+name: Release Windows
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test --release --locked
+
+      - name: Compilation
+        run: cargo build --release --locked
+
+      - name: Archive
+        id: package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
+          $name = "coffre-$version-windows-x64"
+          New-Item -ItemType Directory -Path "dist/$name" | Out-Null
+          Copy-Item target/release/coffre.exe, README.md "dist/$name/"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          "zip=dist/$name.zip" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coffre-windows-x64
+          path: ${{ steps.package.outputs.zip }}
+
+      - name: Publication de la release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME "${{ steps.package.outputs.zip }}" --clobber
+          } else {
+            gh release create $env:GITHUB_REF_NAME "${{ steps.package.outputs.zip }}" --title "Coffre $env:GITHUB_REF_NAME" --generate-notes
+          }
