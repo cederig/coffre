@@ -300,13 +300,15 @@ pub fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub dark: bool,
     pub auto_lock_minutes: u32,
     /// Taille de la fenêtre au dernier lancement (largeur, hauteur).
     pub window: Option<(f32, f32)>,
+    /// Dernier coffre ouvert, rouvert au lancement suivant.
+    pub last_file: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -315,6 +317,7 @@ impl Default for Settings {
             dark: true,
             auto_lock_minutes: 5,
             window: None,
+            last_file: None,
         }
     }
 }

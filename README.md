@@ -11,7 +11,8 @@ Gestionnaire de mots de passe pour Linux et Windows, écrit en Rust avec [GPUI](
 - Générateur de mots de passe (longueur, majuscules, chiffres, symboles, caractères ambigus)
 - Jauge de robustesse réaliste ([zxcvbn](https://crates.io/crates/zxcvbn)) : elle détecte les mots courants, motifs clavier, suites, dates et substitutions prévisibles, ainsi que les mots repris du titre ou de l'identifiant. Elle affiche le temps estimé pour casser le mot de passe et la faiblesse détectée
 - Copie dans le presse-papiers, **effacé automatiquement après 30 s**
-- **Export** du coffre chiffré dans un fichier `.coffre`, avec le mot de passe maître ou un mot de passe différent, **import** avec fusion (la version la plus récente gagne) et restauration au premier lancement
+- **Export** du coffre chiffré dans un fichier `.coffre`, avec le mot de passe maître ou un mot de passe différent, **import** avec fusion (la version la plus récente gagne)
+- **Plusieurs coffres** : ouverture ou création de n'importe quel fichier `.coffre`, le dernier ouvert est rouvert au lancement et son chemin est affiché dans la barre de titre
 - Changement du mot de passe maître
 - Verrouillage automatique après 5 minutes d'inactivité
 - Thèmes sombre et clair
@@ -113,7 +114,7 @@ La publication sur le Snap Store et sa configuration sont décrites dans [SNAP.m
 
 ## Fichiers
 
-| | Coffre | Préférences |
+| | Coffre par défaut | Préférences |
 |---|---|---|
 | Linux (`.deb`, sources) | `~/.local/share/coffre/main.coffre` | `~/.config/coffre/settings.json` |
 | Snap | `~/snap/coffre/common/data/main.coffre` | `~/snap/coffre/common/config/settings.json` |

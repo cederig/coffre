@@ -237,17 +237,14 @@ fn focus_input(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
 
 impl CoffreApp {
     pub fn new(settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Un fichier `.coffre` passé en argument (double-clic dans le gestionnaire de fichiers)
-        // remplace le coffre par défaut.
+        // Un fichier `.coffre` passé en argument (double-clic dans le gestionnaire de fichiers),
+        // sinon le dernier coffre ouvert, sinon le coffre par défaut.
         let path = std::env::args_os()
             .nth(1)
             .map(PathBuf::from)
+            .or_else(|| settings.last_file.clone().filter(|path| path.exists()))
             .unwrap_or_else(vault::default_path);
-        let screen = if path.exists() {
-            Screen::Locked(Unlock::new(window, cx))
-        } else {
-            Screen::Setup(Unlock::new(window, cx))
-        };
+        let screen = Self::screen_for(&path, window, cx);
 
         let bounds = cx.observe_window_bounds(window, |this, window, _| this.window_resized(window));
         let tick = cx.spawn_in(window, async move |this, cx| {
@@ -272,10 +269,97 @@ impl CoffreApp {
         }
     }
 
-    /// Nom du fichier ouvert, s'il ne s'agit pas du coffre par défaut.
-    fn custom_file(&self) -> Option<SharedString> {
-        (self.path != vault::default_path())
-            .then(|| self.path.file_name().unwrap_or_default().to_string_lossy().into_owned().into())
+    /// Écran d'accueil d'un fichier : déverrouillage s'il existe, création sinon.
+    fn screen_for(path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Screen {
+        if path.exists() {
+            Screen::Locked(Unlock::new(window, cx))
+        } else {
+            Screen::Setup(Unlock::new(window, cx))
+        }
+    }
+
+    /// Nom du fichier ouvert.
+    fn file_name(&self) -> SharedString {
+        self.path.file_name().unwrap_or_default().to_string_lossy().into_owned().into()
+    }
+
+    /// Chemin du fichier ouvert, le dossier personnel abrégé en `~`.
+    fn display_path(&self) -> String {
+        let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+        match home.as_deref().and_then(|home| self.path.strip_prefix(home).ok()) {
+            Some(relative) => format!("~{}{}", std::path::MAIN_SEPARATOR, relative.display()),
+            None => self.path.display().to_string(),
+        }
+    }
+
+    /// Ferme le coffre en cours et passe au fichier `path` (déverrouillage ou création).
+    fn switch_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Self::screen_for(&path, window, cx);
+        self.path = path;
+        self.settings.last_file = Some(self.path.clone());
+        self.settings.save();
+        clear_strength_cache();
+        window.defer(cx, |window, cx| window.close_all_dialogs(cx));
+        cx.notify();
+    }
+
+    /// Ouvre un coffre existant choisi par l'utilisateur.
+    fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async {
+                    let handle = rfd::AsyncFileDialog::new()
+                        .set_title("Ouvrir un coffre")
+                        .add_filter("Coffre chiffré", &["coffre"])
+                        .pick_file()
+                        .await?;
+                    let data = handle.read().await;
+                    Some((handle.path().to_path_buf(), data))
+                })
+                .await;
+            if let Some((path, data)) = picked {
+                this.update_in(cx, |this, window, cx| {
+                    if crypto::looks_like_vault(&data) {
+                        this.switch_file(path, window, cx);
+                    } else {
+                        toast(window, cx, Level::Error, "Ce fichier n'est pas un coffre valide");
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Crée un nouveau coffre à l'emplacement choisi par l'utilisateur.
+    fn new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Nouveau coffre")
+                        .add_filter("Coffre chiffré", &["coffre"])
+                        .set_file_name("coffre.coffre")
+                        .save_file()
+                        .await
+                        .map(|handle| handle.path().with_extension("coffre"))
+                })
+                .await;
+            if let Some(path) = picked {
+                this.update_in(cx, |this, window, cx| {
+                    // Un fichier existant n'est jamais écrasé : il est simplement ouvert.
+                    let existed = path.exists();
+                    this.switch_file(path, window, cx);
+                    if existed {
+                        toast(window, cx, Level::Info, "Ce coffre existe déjà : saisissez son mot de passe");
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn session(&self) -> Option<&Session> {
@@ -527,51 +611,6 @@ impl CoffreApp {
             last_activity: Instant::now(),
             _subscriptions: vec![subscription],
         }));
-        cx.notify();
-    }
-
-    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
-            let data = cx
-                .background_executor()
-                .spawn(async {
-                    let handle = rfd::AsyncFileDialog::new()
-                        .set_title("Restaurer une sauvegarde")
-                        .add_filter("Coffre chiffré", &["coffre"])
-                        .pick_file()
-                        .await?;
-                    Some(handle.read().await)
-                })
-                .await;
-            if let Some(data) = data {
-                this.update_in(cx, |this, window, cx| this.restore_picked(data, window, cx)).ok();
-            }
-        })
-        .detach();
-    }
-
-    fn restore_picked(&mut self, data: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.screen, Screen::Setup(_)) {
-            return;
-        }
-        let error = if !crypto::looks_like_vault(&data) {
-            Some("Ce fichier n'est pas un coffre valide".to_string())
-        } else if let Err(e) = vault::write_file(&self.path, &data) {
-            Some(format!("Impossible de restaurer : {e}"))
-        } else {
-            None
-        };
-        match error {
-            Some(error) => {
-                if let Some(unlock) = self.unlock_mut() {
-                    unlock.error = Some(error.into());
-                }
-            }
-            None => {
-                self.screen = Screen::Locked(Unlock::new(window, cx));
-                toast(window, cx, Level::Info, "Sauvegarde restaurée : saisissez son mot de passe");
-            }
-        }
         cx.notify();
     }
 }
@@ -1578,8 +1617,10 @@ impl Session {
 impl Render for CoffreApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title: SharedString = match self.session() {
-            Some(session) => format!("Coffre — {} éléments", session.vault.entries.len()).into(),
-            None => "Coffre".into(),
+            Some(session) => {
+                format!("Coffre — {} éléments — {}", session.vault.entries.len(), self.display_path()).into()
+            }
+            None => format!("Coffre — {}", self.display_path()).into(),
         };
         if title != self.title {
             window.set_window_title(&title);
@@ -1673,17 +1714,29 @@ impl CoffreApp {
                 .disabled(unlock.busy)
                 .on_click(cx.listener(|this, _, window, cx| this.submit_unlock(window, cx))),
         );
-        if creating {
-            form = form.child(
-                h_flex().justify_center().child(
-                    Button::new("restore")
+        form = form.child(
+            h_flex()
+                .justify_center()
+                .gap_2()
+                .child(
+                    Button::new("open-file")
                         .ghost()
                         .small()
-                        .label("Restaurer une sauvegarde existante…")
-                        .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
+                        .icon(UiIcon::new(Icon::Folder))
+                        .label("Ouvrir un coffre…")
+                        .disabled(unlock.busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_file(window, cx))),
+                )
+                .child(
+                    Button::new("new-file")
+                        .ghost()
+                        .small()
+                        .icon(UiIcon::new(Icon::FilePlus))
+                        .label("Nouveau coffre…")
+                        .disabled(unlock.busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.new_file(window, cx))),
                 ),
-            );
-        }
+        );
 
         let card = v_flex()
             .w(px(440.))
@@ -1713,21 +1766,19 @@ impl CoffreApp {
                         "Saisissez votre mot de passe maître pour continuer."
                     }),
             )
-            .when_some(self.custom_file(), |card, name| {
-                card.child(
-                    h_flex()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .rounded_full()
-                        .bg(theme.primary.opacity(0.16))
-                        .text_color(theme.primary)
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(sized_icon(Icon::Key, 14.).text_color(theme.primary))
-                        .child(name),
-                )
-            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded_full()
+                    .bg(theme.primary.opacity(0.16))
+                    .text_color(theme.primary)
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(sized_icon(Icon::Key, 14.).text_color(theme.primary))
+                    .child(self.file_name()),
+            )
             .child(form);
 
         div().size_full().flex().items_center().justify_center().child(card)
@@ -1896,6 +1947,14 @@ impl CoffreApp {
                     .min_h_0()
                     .child(categories)
                     .overflow_y_scrollbar(),
+            )
+            .child(
+                action("open-file", Icon::Folder, "Ouvrir un coffre…")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_file(window, cx))),
+            )
+            .child(
+                action("new-file", Icon::FilePlus, "Nouveau coffre…")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_file(window, cx))),
             )
             .child(
                 action("import", Icon::Download, "Importer…")
@@ -2542,7 +2601,6 @@ impl CoffreApp {
                     .child(div().w_full().max_w(px(820.)).mx_auto().p_8().child(body))
                     .overflow_y_scrollbar(),
             )
-            .child(div().w_full().h_px().bg(theme.border))
             .child(actions)
     }
 
