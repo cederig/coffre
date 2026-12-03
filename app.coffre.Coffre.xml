@@ -2,7 +2,7 @@
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-coffre">
     <comment>Coffre chiffré</comment>
-    <icon name="fr.cederig.Coffre"/>
+    <icon name="app.coffre.Coffre"/>
     <glob pattern="*.coffre"/>
     <magic priority="60">
       <match type="string" offset="0" value="COFFRE\0"/>

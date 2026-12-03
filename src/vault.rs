@@ -267,7 +267,36 @@ fn app_dir(sub: &str, pick: fn(&directories::ProjectDirs) -> &Path) -> Option<Pa
     if let Some(common) = std::env::var_os("SNAP_USER_COMMON") {
         return Some(PathBuf::from(common).join(sub));
     }
-    directories::ProjectDirs::from("fr", "cederig", "coffre").map(|dirs| pick(&dirs).to_path_buf())
+    migrate_legacy_dir();
+    project_dirs().map(|dirs| pick(&dirs).to_path_buf())
+}
+
+/// `~/.local/share/coffre` sous Linux, `%APPDATA%\Coffre` sous Windows.
+fn project_dirs() -> Option<directories::ProjectDirs> {
+    directories::ProjectDirs::from("app", "", "Coffre")
+}
+
+/// Jusqu'à la version 0.2.0, les données étaient sous Windows dans `%APPDATA%\cederig\coffre` :
+/// elles sont déplacées une fois dans `%APPDATA%\Coffre`. Sous Linux, le dossier ne change pas.
+fn migrate_legacy_dir() {
+    #[cfg(windows)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let root = |dirs: directories::ProjectDirs| dirs.config_dir().parent().map(Path::to_path_buf);
+            let old = directories::ProjectDirs::from("fr", "cederig", "coffre").and_then(root);
+            let new = project_dirs().and_then(root);
+            if let (Some(old), Some(new)) = (old, new)
+                && old.is_dir()
+                && !new.exists()
+                && std::fs::rename(&old, &new).is_ok()
+                && let Some(parent) = old.parent()
+            {
+                // Le dossier « cederig », désormais vide.
+                let _ = std::fs::remove_dir(parent);
+            }
+        });
+    }
 }
 
 /// Emplacement par défaut : `~/.local/share/coffre/main.coffre`
@@ -364,6 +393,14 @@ mod tests {
             created_at: now,
             updated_at: now,
             password_changed_at: None,
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_data_dir_is_unchanged() {
+        if std::env::var_os("SNAP_USER_COMMON").is_none() && std::env::var_os("XDG_DATA_HOME").is_none() {
+            assert!(default_path().ends_with(".local/share/coffre/main.coffre"));
         }
     }
 

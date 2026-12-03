@@ -6,9 +6,16 @@ cd "$(dirname "$0")"
 
 BIN_DIR="$HOME/.local/bin"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
-APP_ID="fr.cederig.Coffre"
+APP_ID="app.coffre.Coffre"
+# Identifiant utilisé jusqu'à la version 0.2.0.
+OLD_APP_ID="fr.cederig.Coffre"
 
 cargo build --release
+
+# Fichiers d'une installation avec l'ancien identifiant.
+rm -f "$DATA_DIR/icons/hicolor/scalable/apps/$OLD_APP_ID.svg" \
+  "$DATA_DIR/mime/packages/$OLD_APP_ID.xml" \
+  "$DATA_DIR/applications/$OLD_APP_ID.desktop"
 
 install -Dm755 target/release/coffre "$BIN_DIR/coffre"
 install -Dm644 "assets/$APP_ID.svg" "$DATA_DIR/icons/hicolor/scalable/apps/$APP_ID.svg"

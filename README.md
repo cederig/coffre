@@ -4,19 +4,19 @@ Gestionnaire de mots de passe pour Linux et Windows, écrit en Rust avec [GPUI](
 
 ## Fonctionnalités
 
-- Coffre chiffré : **Argon2id** (64 MiB, 3 passes) pour dériver la clé, **XChaCha20-Poly1305** pour chiffrer, en-tête authentifié
-- Entrées avec titre, identifiant, mot de passe, URL, description, tags, catégorie et favori, plus les dates de création, de modification et de changement du mot de passe
-- Création, modification et suppression (avec confirmation), recherche instantanée, filtres par favoris et par catégorie
-- Catégories personnalisables : création (bouton « + » du menu ou du formulaire), renommage et changement de couleur (crayon au survol), suppression sans perte d'entrées
-- Générateur de mots de passe (longueur, majuscules, chiffres, symboles, caractères ambigus)
-- Jauge de robustesse réaliste ([zxcvbn](https://crates.io/crates/zxcvbn)) : elle détecte les mots courants, motifs clavier, suites, dates et substitutions prévisibles, ainsi que les mots repris du titre ou de l'identifiant. Elle affiche le temps estimé pour casser le mot de passe et la faiblesse détectée
-- Copie dans le presse-papiers, **effacé automatiquement après 30 s**
-- **Export** du coffre chiffré dans un fichier `.coffre`, avec le mot de passe maître ou un mot de passe différent, **import** avec fusion (la version la plus récente gagne)
-- **Plusieurs coffres** : ouverture ou création de n'importe quel fichier `.coffre`, le dernier ouvert est rouvert au lancement et son chemin est affiché dans la barre de titre
-- Changement du mot de passe maître
-- Verrouillage automatique après 5 minutes d'inactivité
-- Thèmes sombre et clair
-- Ouverture d'un fichier `.coffre` par double-clic (ou `coffre chemin/vers/fichier.coffre`) : il devient le coffre de travail le temps de la session
+- **Chiffrement solide** : Argon2id (64 MiB, 3 passes) pour dériver la clé, XChaCha20-Poly1305 pour chiffrer, en-tête authentifié
+- **Plusieurs coffres** : ouverture ou création de n'importe quel fichier `.coffre`. Le dernier ouvert est rouvert au lancement et son chemin est affiché dans la barre de titre
+- **Entrées complètes** : titre, identifiant, mot de passe, URL, description, tags, catégorie et favori, plus les dates de création, de modification et de changement du mot de passe
+- **Recherche instantanée** et filtres par favoris et par catégorie ; création, modification et suppression des entrées (avec confirmation)
+- **Catégories personnalisables** : création (bouton « + » du menu ou du formulaire), renommage et changement de couleur (crayon au survol), suppression sans perte d'entrées
+- **Générateur de mots de passe** : longueur, majuscules, chiffres, symboles, caractères ambigus
+- **Jauge de robustesse réaliste** ([zxcvbn](https://crates.io/crates/zxcvbn)) : elle détecte les mots courants, motifs clavier, suites, dates et substitutions prévisibles, ainsi que les mots repris du titre ou de l'identifiant. Elle affiche le temps estimé pour casser le mot de passe et la faiblesse détectée
+- **Presse-papiers effacé automatiquement** 30 s après une copie
+- **Export et import** : export chiffré dans un fichier `.coffre`, avec le mot de passe maître ou un mot de passe différent ; import avec fusion (la version la plus récente gagne)
+- **Changement du mot de passe maître**
+- **Verrouillage automatique** après 5 minutes d'inactivité
+- **Thèmes sombre et clair**
+- **Ouverture par double-clic** d'un fichier `.coffre` (ou `coffre chemin/vers/fichier.coffre`)
 
 ## Raccourcis
 
@@ -56,7 +56,7 @@ Ou depuis le fichier `coffre_<version>_amd64.snap` d'une release (non signé par
 sudo snap install --dangerous ./coffre_<version>_amd64.snap
 ```
 
-Le snap est confiné : il n'accède à vos fichiers qu'à travers le sélecteur de fichiers (import et export). Les fichiers `.coffre` ne s'ouvrent pas par double-clic, car un snap ne peut pas déclarer de type MIME.
+Le snap est confiné : il n'accède à vos fichiers qu'à travers le sélecteur de fichiers (ouverture, création, import et export). Le chemin affiché dans la barre de titre est alors celui que le système attribue au fichier (`/run/user/…/doc/…`). Les fichiers `.coffre` ne s'ouvrent pas par double-clic, car un snap ne peut pas déclarer de type MIME.
 
 ### Windows
 
@@ -66,7 +66,7 @@ L'exécutable n'est pas signé : au premier lancement, Windows SmartScreen peut 
 
 ### Depuis les sources (Linux)
 
-Il faut Rust 1.92 ou plus récent, et les bibliothèques de développement utilisées par GPUI. Sous Debian/Ubuntu :
+Il faut Rust 1.92 ou plus récent (version minimale déclarée dans `Cargo.toml`) : vérifiez avec `rustc --version` et mettez à jour avec `rustup update stable`. Il faut aussi les bibliothèques de développement utilisées par GPUI. Sous Debian/Ubuntu :
 
 ```sh
 sudo apt install libfontconfig-dev libfreetype-dev libwayland-dev \
@@ -83,8 +83,8 @@ Le script compile en mode release, puis installe pour l'utilisateur courant :
 
 - le binaire dans `~/.local/bin` ;
 - l'icône dans `~/.local/share/icons` ;
-- l'entrée de menu `fr.cederig.Coffre.desktop`. Ce nom de fichier doit correspondre à l'identifiant de la fenêtre pour que GNOME affiche la bonne icône dans la barre des tâches ;
-- le type MIME `application/x-coffre` (`fr.cederig.Coffre.xml`), pour que les fichiers `.coffre` aient l'icône de l'application et s'ouvrent avec Coffre.
+- l'entrée de menu `app.coffre.Coffre.desktop`. Ce nom de fichier doit correspondre à l'identifiant de la fenêtre pour que GNOME affiche la bonne icône dans la barre des tâches ;
+- le type MIME `application/x-coffre` (`app.coffre.Coffre.xml`), pour que les fichiers `.coffre` aient l'icône de l'application et s'ouvrent avec Coffre.
 
 Pour désinstaller :
 
@@ -96,33 +96,17 @@ Le script retire le binaire, l'icône, l'entrée de menu et le type MIME. Le cof
 
 Pour construire le paquet `.deb` en local : `cargo install cargo-deb`, puis `cargo deb`. Le paquet est créé dans `target/debian/`. Il dépend de la version de la glibc de la machine qui l'a compilé.
 
-## Publier une release
-
-1. Mettez à jour `version` dans `Cargo.toml`, puis commitez.
-2. Créez et poussez le tag correspondant :
-
-   ```sh
-   git tag v0.1.2
-   git push origin v0.1.2
-   ```
-
-Le workflow `.github/workflows/release.yml` lance les tests, compile le zip Windows, le paquet `.deb` (sur Ubuntu 22.04) et le snap (`snap/snapcraft.yaml`, sur Ubuntu 24.04), puis publie les trois fichiers dans la release. Il s'arrête si le tag ne correspond pas à la version de `Cargo.toml`.
-
-### Snap Store
-
-La publication sur le Snap Store et sa configuration sont décrites dans [SNAP.md](SNAP.md).
-
 ## Fichiers
 
 | | Coffre par défaut | Préférences |
 |---|---|---|
 | Linux (`.deb`, sources) | `~/.local/share/coffre/main.coffre` | `~/.config/coffre/settings.json` |
 | Snap | `~/snap/coffre/common/data/main.coffre` | `~/snap/coffre/common/config/settings.json` |
-| Windows | `%APPDATA%\cederig\coffre\data\main.coffre` | `%APPDATA%\cederig\coffre\config\settings.json` |
+| Windows | `%APPDATA%\Coffre\data\main.coffre` | `%APPDATA%\Coffre\config\settings.json` |
 
 Dans le snap, le coffre est placé dans `common`, un dossier partagé par toutes les révisions : un `snap revert` ne ramène donc pas une ancienne version du coffre.
 
-Le coffre a le même format que les exports. Il est écrit de façon atomique ; sous Linux, ses permissions sont `0600`. Les préférences contiennent le thème, le délai de verrouillage et la taille de la fenêtre.
+Le coffre a le même format que les exports. Il est écrit de façon atomique ; sous Linux, ses permissions sont `0600`. Les préférences contiennent le thème, le délai de verrouillage, la taille de la fenêtre et le dernier coffre ouvert.
 
 Le mot de passe maître ne peut pas être récupéré. Pensez à exporter régulièrement une sauvegarde.
 

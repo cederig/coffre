@@ -5,17 +5,22 @@ set -eu
 BIN_DIR="$HOME/.local/bin"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
-APP_ID="fr.cederig.Coffre"
+APP_ID="app.coffre.Coffre"
+# Identifiant utilisé jusqu'à la version 0.2.0.
+OLD_APP_ID="fr.cederig.Coffre"
 
 rm -f "$BIN_DIR/coffre" \
-  "$DATA_DIR/icons/hicolor/scalable/apps/$APP_ID.svg" \
-  "$DATA_DIR/icons/hicolor/scalable/mimetypes/application-x-coffre.svg" \
-  "$DATA_DIR/mime/packages/$APP_ID.xml" \
-  "$DATA_DIR/applications/$APP_ID.desktop"
+  "$DATA_DIR/icons/hicolor/scalable/mimetypes/application-x-coffre.svg"
+for id in "$APP_ID" "$OLD_APP_ID"; do
+  rm -f "$DATA_DIR/icons/hicolor/scalable/apps/$id.svg" \
+    "$DATA_DIR/mime/packages/$id.xml" \
+    "$DATA_DIR/applications/$id.desktop"
+done
 
 # Association par défaut créée par « xdg-mime default ».
 if [ -f "$CONFIG_DIR/mimeapps.list" ]; then
-  sed -i "/^application\/x-coffre=$APP_ID\.desktop;\?$/d" "$CONFIG_DIR/mimeapps.list"
+  sed -i -e "/^application\/x-coffre=$APP_ID\.desktop;\?$/d" \
+    -e "/^application\/x-coffre=$OLD_APP_ID\.desktop;\?$/d" "$CONFIG_DIR/mimeapps.list"
 fi
 
 gtk-update-icon-cache -q -t "$DATA_DIR/icons/hicolor" 2>/dev/null || true

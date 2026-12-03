@@ -16,7 +16,7 @@ use gpui_kit::{App, AppContext as _, Bounds, Size, WindowBounds, WindowOptions, 
 
 /// Identifiant de l'application : sous Linux, il doit correspondre au nom du fichier `.desktop`
 /// pour que GNOME associe la fenêtre à son icône.
-const APP_ID: &str = "fr.cederig.Coffre";
+const APP_ID: &str = "app.coffre.Coffre";
 
 const DEFAULT_SIZE: (f32, f32) = (1200.0, 900.0);
 const MIN_SIZE: (f32, f32) = (980.0, 620.0);

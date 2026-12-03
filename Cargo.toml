@@ -2,6 +2,7 @@
 name = "coffre"
 version = "0.2.0"
 edition = "2024"
+rust-version = "1.92"
 description = "Gestionnaire de mots de passe chiffré, simple et agréable"
 repository = "https://github.com/cederig/coffre"
 license = "MIT"
@@ -46,9 +47,9 @@ depends = "$auto"
 recommends = "libvulkan1, libegl1, xdg-desktop-portal"
 assets = [
     ["target/release/coffre", "usr/bin/", "755"],
-    ["fr.cederig.Coffre.desktop", "usr/share/applications/", "644"],
-    ["assets/fr.cederig.Coffre.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
-    ["assets/fr.cederig.Coffre.svg", "usr/share/icons/hicolor/scalable/mimetypes/application-x-coffre.svg", "644"],
-    ["fr.cederig.Coffre.xml", "usr/share/mime/packages/", "644"],
+    ["app.coffre.Coffre.desktop", "usr/share/applications/", "644"],
+    ["assets/app.coffre.Coffre.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["assets/app.coffre.Coffre.svg", "usr/share/icons/hicolor/scalable/mimetypes/application-x-coffre.svg", "644"],
+    ["app.coffre.Coffre.xml", "usr/share/mime/packages/", "644"],
     ["README.md", "usr/share/doc/coffre/", "644"],
 ]
