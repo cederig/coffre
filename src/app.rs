@@ -8,7 +8,7 @@ use crate::vault::{self, Category, Entry, Settings, Vault};
 
 use chrono::{Local, Utc};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon as UiIcon, IndexPath, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon as UiIcon, IndexPath, Sizable as _, TitleBar, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariant, ButtonVariants as _},
     checkbox::Checkbox,
@@ -346,6 +346,7 @@ impl CoffreApp {
             return;
         }
         self.screen = Screen::Locked(Unlock::new(window, cx));
+        clear_strength_cache();
         window.defer(cx, |window, cx| window.close_all_dialogs(cx));
         cx.notify();
     }
@@ -1612,7 +1613,18 @@ impl Render for CoffreApp {
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.touch()))
             .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| this.touch()))
             .on_scroll(cx.listener(|this, _: &ScrollEvent, _, _| this.touch()))
-            .child(content)
+            .flex()
+            .flex_col()
+            .child(
+                TitleBar::new().child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(sized_icon(Icon::Shield, 14.).text_color(theme.primary))
+                        .child(self.title.clone()),
+                ),
+            )
+            .child(div().flex_1().min_h_0().child(content))
     }
 }
 
@@ -1819,12 +1831,18 @@ impl CoffreApp {
         }
 
         let action = |id: &'static str, icon: Icon, label: &'static str| {
-            Button::new(id)
-                .ghost()
+            h_flex()
+                .id(id)
                 .w_full()
-                .justify_start()
-                .icon(UiIcon::new(icon))
-                .label(label)
+                .gap_2p5()
+                .px_2p5()
+                .py_2()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_sm()
+                .hover(|style| style.bg(theme.accent))
+                .child(sized_icon(icon, 16.))
+                .child(label)
         };
 
         v_flex()
@@ -2883,12 +2901,38 @@ fn strength_color(strength: Strength) -> Hsla {
     })
 }
 
+thread_local! {
+    /// Dernière estimation de chaque jauge : zxcvbn est trop coûteux pour chaque rendu.
+    static STRENGTH_CACHE: std::cell::RefCell<std::collections::HashMap<&'static str, (Zeroizing<String>, generator::Estimate)>> =
+        Default::default();
+}
+
+fn cached_strength(id: &'static str, password: &str, user_inputs: &[&str]) -> generator::Estimate {
+    let key = Zeroizing::new(std::iter::once(password).chain(user_inputs.iter().copied()).collect::<Vec<_>>().join("\0"));
+    STRENGTH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((cached, estimate)) = cache.get(id)
+            && *cached == key
+        {
+            return estimate.clone();
+        }
+        let estimate = generator::strength(password, user_inputs);
+        cache.insert(id, (key, estimate.clone()));
+        estimate
+    })
+}
+
+/// Oublie les mots de passe gardés pour les jauges (au verrouillage).
+fn clear_strength_cache() {
+    STRENGTH_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
 fn strength_meter(id: &'static str, password: &str, user_inputs: &[&str], cx: &App) -> AnyElement {
     if password.is_empty() {
         return div().h(px(6.)).into_any_element();
     }
     let theme = cx.theme();
-    let estimate = generator::strength(password, user_inputs);
+    let estimate = cached_strength(id, password, user_inputs);
     let color = strength_color(estimate.level);
     v_flex()
         .id(id)

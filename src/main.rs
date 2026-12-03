@@ -11,9 +11,8 @@ mod icons;
 mod style;
 mod vault;
 
-use gpui_kit::{
-    App, AppContext as _, Bounds, Size, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::component::TitleBar;
+use gpui_kit::{App, AppContext as _, Bounds, Size, WindowBounds, WindowOptions, px, size};
 
 /// Identifiant de l'application : sous Linux, il doit correspondre au nom du fichier `.desktop`
 /// pour que GNOME associe la fenêtre à son icône.
@@ -38,12 +37,9 @@ fn main() {
                     cx,
                 ))),
                 window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Coffre".into()),
-                    ..Default::default()
-                }),
                 app_id: Some(APP_ID.into()),
-                ..Default::default()
+                // Barre de titre dessinée par l'application (GNOME/Wayland n'en fournit pas).
+                ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| app::CoffreApp::new(settings, window, cx))
