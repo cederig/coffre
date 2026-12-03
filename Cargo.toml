@@ -11,9 +11,8 @@ argon2 = "0.5"
 chacha20poly1305 = "0.10"
 chrono = { version = "0.4.45", features = ["serde"] }
 directories = "6.0.0"
-iced = { version = "0.14", features = ["tokio", "svg"] }
+gpui-kit = "0.12"
 rand = "0.8"
-resvg = { version = "0.45", default-features = false }
 rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -37,8 +36,8 @@ extended-description = """\
 Coffre garde vos identifiants dans un fichier chiffré (Argon2id + XChaCha20-Poly1305) : \
 catégories, générateur de mots de passe, jauge de robustesse, export et import .coffre, \
 presse-papiers effacé automatiquement et verrouillage après inactivité."""
-# Les bibliothèques graphiques sont chargées à l'exécution : $auto ne voit que la libc.
-depends = "$auto, libxkbcommon0"
+# $auto détecte les bibliothèques liées (polices, X11, Wayland) ; Vulkan est chargé à l'exécution.
+depends = "$auto"
 recommends = "libvulkan1, libegl1, xdg-desktop-portal"
 assets = [
     ["target/release/coffre", "usr/bin/", "755"],

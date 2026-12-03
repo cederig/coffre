@@ -1,6 +1,6 @@
 # Coffre
 
-Gestionnaire de mots de passe pour Linux et Windows, écrit en Rust avec [iced](https://iced.rs) 0.14.
+Gestionnaire de mots de passe pour Linux et Windows, écrit en Rust avec [GPUI](https://www.gpui.rs) (le moteur d'interface de Zed) et les composants de [GPUI Kit](https://gpui-kit.com).
 
 ## Fonctionnalités
 
@@ -64,6 +64,15 @@ Téléchargez `coffre-<version>-windows-x64.zip`, décompressez-le et lancez `co
 L'exécutable n'est pas signé : au premier lancement, Windows SmartScreen peut afficher « Windows a protégé votre ordinateur ». Cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Pour ouvrir un fichier `.coffre` par double-clic, utilisez **Ouvrir avec…** et choisissez `coffre.exe`.
 
 ### Depuis les sources (Linux)
+
+Il faut Rust 1.92 ou plus récent, et les bibliothèques de développement utilisées par GPUI. Sous Debian/Ubuntu :
+
+```sh
+sudo apt install libfontconfig-dev libfreetype-dev libwayland-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev
+```
+
+Puis :
 
 ```sh
 ./install.sh

@@ -30,7 +30,7 @@ platforms:
 apps:
   coffre:
     command: bin/coffre
-    # Bibliothèques graphiques, polices, Wayland/X11, GPU et portails (sélecteur de fichiers).
+    # Bibliothèques graphiques, polices, Wayland/X11, GPU et portails (sélecteur de fichiers, liens).
     extensions: [gnome]
     common-id: fr.cederig.Coffre
     desktop: usr/share/applications/fr.cederig.Coffre.desktop
@@ -40,6 +40,18 @@ parts:
     plugin: rust
     source: .
     rust-channel: stable
+    # Bibliothèques nécessaires à GPUI (polices, Wayland, X11).
+    build-packages:
+      - libfontconfig-dev
+      - libfreetype-dev
+      - libwayland-dev
+      - libxkbcommon-dev
+      - libxkbcommon-x11-dev
+      - libx11-xcb-dev
+      - libxcb1-dev
+    stage-packages:
+      - libxkbcommon-x11-0
+      - libx11-xcb1
     override-pull: |
       craftctl default
       craftctl set version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"

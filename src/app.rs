@@ -1,54 +1,70 @@
-//! Interface graphique : état, messages, logique de mise à jour et vues.
+//! Interface graphique (GPUI + GPUI Kit) : état, logique et vues.
 
 use crate::crypto::{self, MasterKey};
 use crate::generator::{self, Strength};
-use crate::icons::{self, Icon};
-use crate::style;
+use crate::icons::Icon;
+use crate::style::{self, hex};
 use crate::vault::{self, Category, Entry, Settings, Vault};
 
 use chrono::{Local, Utc};
-use iced::widget::{
-    Space, Text, bottom_center, button, center, checkbox, column, container, hover, mouse_area, opaque,
-    operation, pick_list, progress_bar, row, rule, scrollable, slider, space, stack, text,
-    text_editor, text_input, toggler, tooltip,
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon as UiIcon, IndexPath, Sizable as _, WindowExt as _,
+    alert::Alert,
+    button::{Button, ButtonVariant, ButtonVariants as _},
+    checkbox::Checkbox,
+    dialog::Dialog,
+    h_flex,
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    notification::Notification,
+    scroll::ScrollableElement as _,
+    searchable_list::SearchableListItem,
+    select::{Select, SelectEvent, SelectState},
+    slider::{Slider, SliderEvent, SliderState},
+    switch::Switch,
+    v_flex,
 };
-use iced::{
-    Center, Color, Element, Fill, Font, Padding, Subscription, Task, Theme, clipboard, color,
-    event, font, keyboard, mouse, time, window,
-};
-use std::path::PathBuf;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use zeroize::{Zeroize, Zeroizing};
-
-const PASSWORD_ID: &str = "master-password";
-const SEARCH_ID: &str = "search";
-const TITLE_ID: &str = "entry-title";
-const MODAL_INPUT_ID: &str = "modal-input";
+use zeroize::Zeroizing;
 
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(30);
-const TOAST_DURATION: Duration = Duration::from_secs(3);
 const MIN_MASTER_LENGTH: usize = 8;
 /// Délai avant d'enregistrer la taille de la fenêtre (évite d'écrire pendant un redimensionnement).
 const SETTINGS_SAVE_DELAY: Duration = Duration::from_secs(1);
+const KEY_CONTEXT: &str = "Coffre";
 
-/// Champ description : nombre de lignes visibles (au-delà, le champ défile).
-const DESCRIPTION_LINES: f32 = 5.0;
-const DESCRIPTION_SIZE: f32 = 14.0;
-const DESCRIPTION_PADDING: f32 = 10.0;
+gpui_kit::actions!(coffre, [NewEntry, FocusSearch, LockVault, SaveEntry, Cancel]);
 
-const SUCCESS: Color = color!(0x3dd68c);
-const ERROR: Color = color!(0xf2545b);
-const INFO: Color = color!(0x7c6cf2);
-const FAVORITE: Color = color!(0xf5b544);
+/// Raccourcis clavier de l'application.
+pub fn init(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    let keys = ["cmd-n", "cmd-f", "cmd-l", "cmd-s"];
+    #[cfg(not(target_os = "macos"))]
+    let keys = ["ctrl-n", "ctrl-f", "ctrl-l", "ctrl-s"];
+    cx.bind_keys([
+        KeyBinding::new(keys[0], NewEntry, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[1], FocusSearch, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[2], LockVault, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys[3], SaveEntry, Some(KEY_CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(KEY_CONTEXT)),
+    ]);
+}
 
-pub struct App {
+// --- État ----------------------------------------------------------------------
+
+pub struct CoffreApp {
     settings: Settings,
     path: PathBuf,
     screen: Screen,
-    toast: Option<Toast>,
     clipboard: Option<ClipboardSecret>,
     save_settings_at: Option<Instant>,
+    focus: FocusHandle,
+    title: SharedString,
+    _tick: Task<()>,
+    _subscriptions: Vec<Subscription>,
 }
 
 enum Screen {
@@ -57,36 +73,30 @@ enum Screen {
     Open(Box<Session>),
 }
 
-#[derive(Default)]
 struct Unlock {
-    password: String,
-    confirm: String,
-    show: bool,
+    password: Entity<InputState>,
+    confirm: Entity<InputState>,
     busy: bool,
-    error: Option<String>,
-}
-
-impl Drop for Unlock {
-    fn drop(&mut self) {
-        self.password.zeroize();
-        self.confirm.zeroize();
-    }
+    error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
 }
 
 struct Session {
     vault: Vault,
     key: MasterKey,
-    search: String,
+    search: Entity<InputState>,
     filter: Filter,
     selected: Option<Uuid>,
     editor: Option<Form>,
     reveal: bool,
-    modal: Option<Modal>,
+    modal: Option<ModalState>,
+    next_modal_id: u64,
     last_activity: Instant,
+    _subscriptions: Vec<Subscription>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Filter {
+enum Filter {
     All,
     Favorites,
     Uncategorized,
@@ -94,209 +104,139 @@ pub enum Filter {
 }
 
 /// Option de la liste déroulante des catégories du formulaire.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CategoryChoice {
+#[derive(Clone)]
+struct CategoryChoice {
     id: Option<Uuid>,
-    name: String,
+    name: SharedString,
 }
 
-impl std::fmt::Display for CategoryChoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.name)
+impl SearchableListItem for CategoryChoice {
+    type Value = Option<Uuid>;
+
+    fn title(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.id
     }
 }
+
+type CategorySelect = SelectState<Vec<CategoryChoice>>;
 
 struct Form {
     id: Option<Uuid>,
-    title: String,
-    username: String,
-    password: String,
-    url: String,
-    tags: String,
+    title: Entity<InputState>,
+    username: Entity<InputState>,
+    password: Entity<InputState>,
+    url: Entity<InputState>,
+    tags: Entity<InputState>,
+    description: Entity<TextareaState>,
     category: Option<Uuid>,
+    category_select: Entity<CategorySelect>,
     favorite: bool,
-    description: text_editor::Content,
-    show_password: bool,
     generator: generator::Options,
     show_generator: bool,
-    error: Option<String>,
+    length: Entity<SliderState>,
+    error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
 }
 
-impl Drop for Form {
-    fn drop(&mut self) {
-        self.password.zeroize();
-    }
+struct ModalState {
+    id: u64,
+    modal: Modal,
+    _subscriptions: Vec<Subscription>,
 }
 
 enum Modal {
-    ConfirmDelete(Uuid),
     Import {
         file_name: String,
         data: Vec<u8>,
-        password: String,
+        password: Entity<InputState>,
         busy: bool,
-        error: Option<String>,
+        error: Option<SharedString>,
     },
     ChangeMaster {
-        current: String,
-        new: String,
-        confirm: String,
+        current: Entity<InputState>,
+        new: Entity<InputState>,
+        confirm: Entity<InputState>,
         busy: bool,
-        error: Option<String>,
+        error: Option<SharedString>,
     },
     Export {
         /// Protéger l'export avec un mot de passe différent du mot de passe maître.
         separate: bool,
-        password: String,
-        confirm: String,
+        password: Entity<InputState>,
+        confirm: Entity<InputState>,
         busy: bool,
-        error: Option<String>,
+        error: Option<SharedString>,
     },
     Category {
         /// `None` pour une nouvelle catégorie.
         id: Option<Uuid>,
-        name: String,
+        name: Entity<InputState>,
         color: u8,
         confirm_delete: bool,
-        error: Option<String>,
+        error: Option<SharedString>,
     },
 }
 
-impl Drop for Modal {
-    fn drop(&mut self) {
+impl Modal {
+    fn busy(&self) -> bool {
         match self {
-            Modal::Import { password, .. } => password.zeroize(),
-            Modal::ChangeMaster {
-                current,
-                new,
-                confirm,
-                ..
-            } => {
-                current.zeroize();
-                new.zeroize();
-                confirm.zeroize();
-            }
-            Modal::Export { password, confirm, .. } => {
-                password.zeroize();
-                confirm.zeroize();
-            }
-            Modal::ConfirmDelete(_) | Modal::Category { .. } => {}
+            Modal::Import { busy, .. } | Modal::ChangeMaster { busy, .. } | Modal::Export { busy, .. } => *busy,
+            Modal::Category { .. } => false,
         }
     }
-}
 
-struct Toast {
-    message: String,
-    color: Color,
-    icon: Icon,
-    until: Instant,
+    fn set_error(&mut self, value: Option<SharedString>) {
+        match self {
+            Modal::Import { error, .. }
+            | Modal::ChangeMaster { error, .. }
+            | Modal::Export { error, .. }
+            | Modal::Category { error, .. } => *error = value,
+        }
+    }
 }
 
 struct ClipboardSecret {
     value: Zeroizing<String>,
     clear_at: Instant,
-    checking: bool,
 }
 
-#[derive(Debug, Clone)]
-pub enum Message {
-    // Écran de création / déverrouillage
-    PasswordChanged(String),
-    ConfirmChanged(String),
-    ToggleShowPassword,
-    Submit,
-    VaultCreated(Result<MasterKey, String>),
-    VaultOpened(Result<(Vault, MasterKey), String>),
-    Restore,
-    RestorePicked(Option<Vec<u8>>),
-
-    // Navigation
-    Search(String),
-    FocusSearch,
-    SetFilter(Filter),
-    Select(Uuid),
-    ToggleReveal,
-    ToggleFavorite(Uuid),
-    Copy(&'static str, String),
-    OpenUrl(String),
-
-    // Édition
-    NewEntry,
-    EditEntry(Uuid),
-    Form(FormMessage),
-    SaveEntry,
-    CancelEdit,
-    AskDelete(Uuid),
-    ConfirmDelete,
-    CloseModal,
-
-    // Catégories
-    NewCategory,
-    EditCategory(Uuid),
-    CategoryName(String),
-    CategoryColor(u8),
-    SaveCategory,
-    DeleteCategory,
-
-    // Import / export
-    Export,
-    ExportSeparate(bool),
-    ExportPassword(String),
-    ExportConfirm(String),
-    ExportSubmit,
-    ExportTo(Option<PathBuf>),
-    ExportKey(PathBuf, Result<MasterKey, String>),
-    Import,
-    ImportPicked(Option<(String, Vec<u8>)>),
-    ImportPassword(String),
-    ImportSubmit,
-    Imported(Result<Vault, String>),
-
-    // Mot de passe maître
-    OpenChangeMaster,
-    ChangeMasterField(MasterField, String),
-    ChangeMasterSubmit,
-    MasterChanged(Result<MasterKey, String>),
-
-    // Divers
-    ToggleTheme,
-    Lock,
-    Tick(Instant),
-    Activity,
-    ClipboardContent(Option<String>),
-    WindowResized(iced::Size),
-    Escape,
+#[derive(Clone, Copy)]
+enum Level {
+    Success,
+    Info,
+    Error,
 }
 
-#[derive(Debug, Clone)]
-pub enum FormMessage {
-    Title(String),
-    Username(String),
-    Password(String),
-    Url(String),
-    Tags(String),
-    Category(CategoryChoice),
-    Favorite(bool),
-    Description(text_editor::Action),
-    ToggleShow,
-    ToggleGenerator,
-    Generate,
-    Length(u8),
-    Uppercase(bool),
-    Digits(bool),
-    Symbols(bool),
-    Ambiguous(bool),
+fn toast(window: &mut Window, cx: &mut App, level: Level, message: impl Into<SharedString>) {
+    let message: SharedString = message.into();
+    let note = match level {
+        Level::Success => Notification::success(message),
+        Level::Info => Notification::info(message),
+        Level::Error => Notification::error(message),
+    };
+    window.push_notification(note, cx);
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum MasterField {
-    Current,
-    New,
-    Confirm,
+fn input_value(input: &Entity<InputState>, cx: &App) -> Zeroizing<String> {
+    Zeroizing::new(input.read(cx).value().to_string())
 }
 
-impl App {
-    pub fn new() -> (Self, Task<Message>) {
+fn clear_input(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    input.update(cx, |state, cx| state.set_value("", window, cx));
+}
+
+fn focus_input(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    input.update(cx, |state, cx| state.focus(window, cx));
+}
+
+// --- Construction --------------------------------------------------------------
+
+impl CoffreApp {
+    pub fn new(settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Un fichier `.coffre` passé en argument (double-clic dans le gestionnaire de fichiers)
         // remplace le coffre par défaut.
         let path = std::env::args_os()
@@ -304,826 +244,1297 @@ impl App {
             .map(PathBuf::from)
             .unwrap_or_else(vault::default_path);
         let screen = if path.exists() {
-            Screen::Locked(Unlock::default())
+            Screen::Locked(Unlock::new(window, cx))
         } else {
-            Screen::Setup(Unlock::default())
+            Screen::Setup(Unlock::new(window, cx))
         };
 
-        (
-            Self {
-                settings: Settings::load(),
-                path,
-                screen,
-                toast: None,
-                clipboard: None,
-                save_settings_at: None,
-            },
-            operation::focus(PASSWORD_ID),
-        )
+        let bounds = cx.observe_window_bounds(window, |this, window, _| this.window_resized(window));
+        let tick = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update_in(cx, |this, window, cx| this.tick(window, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        Self {
+            settings,
+            path,
+            screen,
+            clipboard: None,
+            save_settings_at: None,
+            focus: cx.focus_handle(),
+            title: "Coffre".into(),
+            _tick: tick,
+            _subscriptions: vec![bounds],
+        }
     }
 
     /// Nom du fichier ouvert, s'il ne s'agit pas du coffre par défaut.
-    fn custom_file(&self) -> Option<String> {
+    fn custom_file(&self) -> Option<SharedString> {
         (self.path != vault::default_path())
-            .then(|| self.path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+            .then(|| self.path.file_name().unwrap_or_default().to_string_lossy().into_owned().into())
     }
 
-    pub fn title(&self) -> String {
+    fn session(&self) -> Option<&Session> {
         match &self.screen {
-            Screen::Open(session) => format!("Coffre — {} éléments", session.vault.entries.len()),
-            _ => "Coffre".to_string(),
+            Screen::Open(session) => Some(session),
+            _ => None,
         }
     }
 
-    pub fn theme(&self) -> Theme {
-        style::theme(self.settings.dark)
-    }
-
-    pub fn subscription(&self) -> Subscription<Message> {
-        let mut subscriptions = vec![
-            time::every(Duration::from_secs(1)).map(Message::Tick),
-            window::resize_events().map(|(_, size)| Message::WindowResized(size)),
-            keyboard::listen().filter_map(shortcut),
-        ];
-        if matches!(self.screen, Screen::Open(_)) {
-            subscriptions.push(event::listen_with(activity));
-        }
-        Subscription::batch(subscriptions)
-    }
-
-    pub fn update(&mut self, message: Message) -> Task<Message> {
-        match message {
-            Message::Tick(now) => return self.tick(now),
-            Message::Activity => {
-                if let Screen::Open(session) = &mut self.screen {
-                    session.last_activity = Instant::now();
-                }
-                return Task::none();
-            }
-            Message::WindowResized(size) => {
-                self.settings.window = Some((size.width, size.height));
-                self.save_settings_at = Some(Instant::now() + SETTINGS_SAVE_DELAY);
-                return Task::none();
-            }
-            Message::ToggleTheme => {
-                self.settings.dark = !self.settings.dark;
-                self.settings.save();
-                return Task::none();
-            }
-            Message::ClipboardContent(content) => {
-                let Some(secret) = self.clipboard.take() else {
-                    return Task::none();
-                };
-                if content.as_deref() == Some(secret.value.as_str()) {
-                    notify(&mut self.toast, "Presse-papiers effacé", INFO, Icon::Shield);
-                    return clipboard::write(String::new());
-                }
-                return Task::none();
-            }
-            Message::Lock => {
-                if matches!(self.screen, Screen::Open(_)) {
-                    self.screen = Screen::Locked(Unlock::default());
-                    return operation::focus(PASSWORD_ID);
-                }
-                return Task::none();
-            }
-            _ => {}
-        }
-
-        match self.screen {
-            Screen::Setup(_) | Screen::Locked(_) => self.update_unlock(message),
-            Screen::Open(_) => self.update_session(message),
+    fn session_mut(&mut self) -> Option<&mut Session> {
+        match &mut self.screen {
+            Screen::Open(session) => Some(session),
+            _ => None,
         }
     }
 
-    fn tick(&mut self, now: Instant) -> Task<Message> {
-        if self.toast.as_ref().is_some_and(|t| now >= t.until) {
-            self.toast = None;
+    fn unlock_mut(&mut self) -> Option<&mut Unlock> {
+        match &mut self.screen {
+            Screen::Setup(unlock) | Screen::Locked(unlock) => Some(unlock),
+            Screen::Open(_) => None,
         }
+    }
+
+    fn touch(&mut self) {
+        if let Some(session) = self.session_mut() {
+            session.last_activity = Instant::now();
+        }
+    }
+
+    fn window_resized(&mut self, window: &mut Window) {
+        // Taille « restaurée » : celle d'une fenêtre maximisée n'est pas mémorisée.
+        let size = window.window_bounds().get_bounds().size;
+        self.settings.window = Some((f32::from(size.width), f32::from(size.height)));
+        self.save_settings_at = Some(Instant::now() + SETTINGS_SAVE_DELAY);
+    }
+
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
 
         if self.save_settings_at.is_some_and(|at| now >= at) {
             self.save_settings_at = None;
             self.settings.save();
         }
 
-        if let Screen::Open(session) = &self.screen {
+        if let Some(session) = self.session() {
             let minutes = self.settings.auto_lock_minutes;
             if minutes > 0
                 && now.duration_since(session.last_activity) >= Duration::from_secs(minutes as u64 * 60)
             {
-                self.screen = Screen::Locked(Unlock::default());
-                notify(&mut self.toast, "Coffre verrouillé automatiquement", INFO, Icon::Lock);
-                return operation::focus(PASSWORD_ID);
+                self.lock(window, cx);
+                toast(window, cx, Level::Info, "Coffre verrouillé automatiquement");
             }
         }
 
-        if let Some(secret) = &mut self.clipboard
-            && !secret.checking
-            && now >= secret.clear_at
-        {
-            secret.checking = true;
-            return clipboard::read().map(Message::ClipboardContent);
+        if self.clipboard.as_ref().is_some_and(|secret| now >= secret.clear_at) {
+            let secret = self.clipboard.take().expect("presse-papiers");
+            let current = cx.read_from_clipboard().and_then(|item| item.text()).map(Zeroizing::new);
+            // Le presse-papiers n'est effacé que s'il contient encore la valeur copiée.
+            if current.as_deref().map(String::as_str) == Some(secret.value.as_str()) {
+                cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+                toast(window, cx, Level::Info, "Presse-papiers effacé");
+            }
         }
-
-        Task::none()
     }
 
-    fn update_unlock(&mut self, message: Message) -> Task<Message> {
-        let creating = matches!(self.screen, Screen::Setup(_));
-        let (Screen::Setup(unlock) | Screen::Locked(unlock)) = &mut self.screen else {
-            return Task::none();
-        };
-
-        match message {
-            Message::PasswordChanged(password) => {
-                unlock.password = password;
-                unlock.error = None;
-            }
-            Message::ConfirmChanged(confirm) => {
-                unlock.confirm = confirm;
-                unlock.error = None;
-            }
-            Message::ToggleShowPassword => unlock.show = !unlock.show,
-            Message::Submit if !unlock.busy => {
-                if creating {
-                    if unlock.password.chars().count() < MIN_MASTER_LENGTH {
-                        unlock.error = Some(format!(
-                            "Le mot de passe maître doit contenir au moins {MIN_MASTER_LENGTH} caractères"
-                        ));
-                        return Task::none();
-                    }
-                    if unlock.password != unlock.confirm {
-                        unlock.error = Some("Les deux mots de passe ne correspondent pas".into());
-                        return Task::none();
-                    }
-                    unlock.busy = true;
-                    let password = Zeroizing::new(unlock.password.clone());
-                    return Task::perform(
-                        async move { MasterKey::create(&password).map_err(|e| e.to_string()) },
-                        Message::VaultCreated,
-                    );
-                }
-
-                if unlock.password.is_empty() {
-                    return Task::none();
-                }
-                let data = match std::fs::read(&self.path) {
-                    Ok(data) => data,
-                    Err(e) => {
-                        unlock.error = Some(format!("Impossible de lire le coffre : {e}"));
-                        return Task::none();
-                    }
-                };
-                unlock.busy = true;
-                let password = Zeroizing::new(unlock.password.clone());
-                return Task::perform(
-                    async move { Vault::decrypt(&password, &data).map_err(|e| e.to_string()) },
-                    Message::VaultOpened,
-                );
-            }
-            Message::VaultCreated(Ok(key)) => {
-                let vault = Vault::new();
-                if let Err(e) = vault::write_file(&self.path, &vault.encrypt(&key)) {
-                    unlock.busy = false;
-                    unlock.error = Some(format!("Impossible d'enregistrer le coffre : {e}"));
-                    return Task::none();
-                }
-                self.screen = Screen::Open(Box::new(Session::new(vault, key)));
-                notify(&mut self.toast, "Votre coffre est prêt !", SUCCESS, Icon::Check);
-                return operation::focus(SEARCH_ID);
-            }
-            Message::VaultOpened(Ok((vault, key))) => {
-                let count = vault.entries.len();
-                self.screen = Screen::Open(Box::new(Session::new(vault, key)));
-                notify(
-                    &mut self.toast,
-                    format!("Coffre déverrouillé · {count} éléments"),
-                    SUCCESS,
-                    Icon::Unlock,
-                );
-                return operation::focus(SEARCH_ID);
-            }
-            Message::VaultCreated(Err(error)) | Message::VaultOpened(Err(error)) => {
-                unlock.busy = false;
-                unlock.error = Some(error);
-                unlock.password.zeroize();
-                return operation::focus(PASSWORD_ID);
-            }
-            Message::Restore => {
-                return Task::perform(
-                    async {
-                        let handle = rfd::AsyncFileDialog::new()
-                            .set_title("Restaurer une sauvegarde")
-                            .add_filter("Coffre chiffré", &["coffre"])
-                            .pick_file()
-                            .await?;
-                        Some(handle.read().await)
-                    },
-                    Message::RestorePicked,
-                );
-            }
-            Message::RestorePicked(Some(data)) => {
-                if !crypto::looks_like_vault(&data) {
-                    unlock.error = Some("Ce fichier n'est pas un coffre valide".into());
-                    return Task::none();
-                }
-                if let Err(e) = vault::write_file(&self.path, &data) {
-                    unlock.error = Some(format!("Impossible de restaurer : {e}"));
-                    return Task::none();
-                }
-                self.screen = Screen::Locked(Unlock::default());
-                notify(
-                    &mut self.toast,
-                    "Sauvegarde restaurée : saisissez son mot de passe",
-                    INFO,
-                    Icon::Download,
-                );
-                return operation::focus(PASSWORD_ID);
-            }
-            _ => {}
+    fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session().is_none() {
+            return;
         }
-
-        Task::none()
+        self.screen = Screen::Locked(Unlock::new(window, cx));
+        window.defer(cx, |window, cx| window.close_all_dialogs(cx));
+        cx.notify();
     }
 
-    fn update_session(&mut self, message: Message) -> Task<Message> {
-        let App {
-            screen,
-            toast,
-            path,
-            clipboard: clipboard_secret,
-            ..
-        } = self;
-        let Screen::Open(session) = screen else {
-            return Task::none();
-        };
-
-        match message {
-            Message::Search(query) => session.search = query,
-            Message::FocusSearch => return operation::focus(SEARCH_ID),
-            Message::SetFilter(filter) => session.filter = filter,
-            Message::Select(id) => {
-                session.selected = Some(id);
-                session.editor = None;
-                session.reveal = false;
-            }
-            Message::ToggleReveal => session.reveal = !session.reveal,
-            Message::ToggleFavorite(id) => {
-                if let Some(entry) = session.vault.entries.iter_mut().find(|e| e.id == id) {
-                    entry.favorite = !entry.favorite;
-                }
-                save(path, session, toast);
-            }
-            Message::Copy(label, value) => {
-                if value.is_empty() {
-                    return Task::none();
-                }
-                *clipboard_secret = Some(ClipboardSecret {
-                    value: Zeroizing::new(value.clone()),
-                    clear_at: Instant::now() + CLIPBOARD_TIMEOUT,
-                    checking: false,
-                });
-                notify(
-                    toast,
-                    format!("{label} copié · effacé dans {} s", CLIPBOARD_TIMEOUT.as_secs()),
-                    SUCCESS,
-                    Icon::Copy,
-                );
-                return clipboard::write(value);
-            }
-            Message::OpenUrl(url) => {
-                let url = normalize_url(&url);
-                if !(url.starts_with("https://") || url.starts_with("http://")) {
-                    notify(toast, "Seuls les liens http(s) peuvent être ouverts", ERROR, Icon::Alert);
-                } else if open_browser(&url).is_err() {
-                    notify(toast, "Impossible d'ouvrir le navigateur", ERROR, Icon::Alert);
-                }
-            }
-
-            Message::NewEntry if session.modal.is_none() => {
-                let category = match session.filter {
-                    Filter::Category(id) => Some(id),
-                    _ => None,
-                };
-                let mut form = Form::new(category);
-                form.favorite = session.filter == Filter::Favorites;
-                session.editor = Some(form);
-                return operation::focus(TITLE_ID);
-            }
-            Message::EditEntry(id) => {
-                if let Some(entry) = session.vault.get(id) {
-                    session.editor = Some(Form::from_entry(entry));
-                    return operation::focus(TITLE_ID);
-                }
-            }
-            Message::Form(message) => {
-                if let Some(form) = &mut session.editor {
-                    form.update(message);
-                }
-            }
-            Message::SaveEntry => {
-                let Some(form) = &mut session.editor else {
-                    return Task::none();
-                };
-                if form.title.trim().is_empty() {
-                    form.error = Some("Donnez un titre à cette entrée".into());
-                    return operation::focus(TITLE_ID);
-                }
-                let entry = form.to_entry(form.id.and_then(|id| session.vault.get(id)));
-                let id = entry.id;
-                let is_new = form.id.is_none();
-                session.vault.upsert(entry);
-                session.editor = None;
-                session.selected = Some(id);
-                session.reveal = false;
-                if save(path, session, toast) {
-                    notify(
-                        toast,
-                        if is_new { "Entrée créée" } else { "Modifications enregistrées" },
-                        SUCCESS,
-                        Icon::Check,
-                    );
-                }
-            }
-            Message::CancelEdit => session.editor = None,
-            Message::AskDelete(id) => session.modal = Some(Modal::ConfirmDelete(id)),
-            Message::ConfirmDelete => {
-                if let Some(Modal::ConfirmDelete(id)) = &session.modal {
-                    let id = *id;
-                    session.vault.remove(id);
-                    session.modal = None;
-                    if session.selected == Some(id) {
-                        session.selected = None;
-                    }
-                    if save(path, session, toast) {
-                        notify(toast, "Entrée supprimée", INFO, Icon::Trash);
-                    }
-                }
-            }
-            Message::CloseModal => {
-                let busy = matches!(
-                    session.modal,
-                    Some(
-                        Modal::Import { busy: true, .. }
-                            | Modal::ChangeMaster { busy: true, .. }
-                            | Modal::Export { busy: true, .. }
-                    )
-                );
-                if !busy {
-                    session.modal = None;
-                }
-            }
-
-            Message::NewCategory => {
-                session.modal = Some(Modal::Category {
-                    id: None,
-                    name: String::new(),
-                    color: (session.vault.categories.len() % style::CATEGORY_COLORS.len()) as u8,
-                    confirm_delete: false,
-                    error: None,
-                });
-                return operation::focus(MODAL_INPUT_ID);
-            }
-            Message::EditCategory(id) => {
-                if let Some(category) = session.vault.category(id) {
-                    session.modal = Some(Modal::Category {
-                        id: Some(id),
-                        name: category.name.clone(),
-                        color: category.color,
-                        confirm_delete: false,
-                        error: None,
-                    });
-                    return operation::focus(MODAL_INPUT_ID);
-                }
-            }
-            Message::CategoryName(value) => {
-                if let Some(Modal::Category { name, error, confirm_delete, .. }) = &mut session.modal {
-                    *name = value;
-                    *error = None;
-                    *confirm_delete = false;
-                }
-            }
-            Message::CategoryColor(value) => {
-                if let Some(Modal::Category { color, confirm_delete, .. }) = &mut session.modal {
-                    *color = value;
-                    *confirm_delete = false;
-                }
-            }
-            Message::SaveCategory => {
-                let Some(Modal::Category { id, name, color, error, .. }) = &mut session.modal else {
-                    return Task::none();
-                };
-                let trimmed = name.trim().to_string();
-                if let Err(e) = session.vault.validate_category_name(&trimmed, *id) {
-                    *error = Some(e);
-                    return operation::focus(MODAL_INPUT_ID);
-                }
-                let is_new = id.is_none();
-                let category = Category {
-                    id: id.unwrap_or_else(Uuid::new_v4),
-                    name: trimmed,
-                    color: *color,
-                };
-                let category_id = category.id;
-                session.vault.upsert_category(category);
-                session.modal = None;
-                if is_new {
-                    // Depuis le formulaire, la nouvelle catégorie est choisie directement.
-                    match &mut session.editor {
-                        Some(form) => form.category = Some(category_id),
-                        None => session.filter = Filter::Category(category_id),
-                    }
-                }
-                if save(path, session, toast) {
-                    notify(
-                        toast,
-                        if is_new { "Catégorie créée" } else { "Catégorie modifiée" },
-                        SUCCESS,
-                        Icon::Tag,
-                    );
-                }
-            }
-            Message::DeleteCategory => {
-                let Some(Modal::Category { id: Some(id), confirm_delete, .. }) = &mut session.modal else {
-                    return Task::none();
-                };
-                // Premier clic : demande de confirmation ; second clic : suppression.
-                if !*confirm_delete {
-                    *confirm_delete = true;
-                    return Task::none();
-                }
-                let id = *id;
-                session.vault.remove_category(id);
-                session.modal = None;
-                if session.filter == Filter::Category(id) {
-                    session.filter = Filter::All;
-                }
-                if let Some(form) = &mut session.editor
-                    && form.category == Some(id)
-                {
-                    form.category = None;
-                }
-                if save(path, session, toast) {
-                    notify(toast, "Catégorie supprimée", INFO, Icon::Trash);
-                }
-            }
-
-            Message::Export => {
-                session.modal = Some(Modal::Export {
-                    separate: false,
-                    password: String::new(),
-                    confirm: String::new(),
-                    busy: false,
-                    error: None,
-                });
-            }
-            Message::ExportSeparate(value) => {
-                if let Some(Modal::Export { separate, error, .. }) = &mut session.modal {
-                    *separate = value;
-                    *error = None;
-                    if value {
-                        return operation::focus(MODAL_INPUT_ID);
-                    }
-                }
-            }
-            Message::ExportPassword(value) => {
-                if let Some(Modal::Export { password, error, .. }) = &mut session.modal {
-                    *password = value;
-                    *error = None;
-                }
-            }
-            Message::ExportConfirm(value) => {
-                if let Some(Modal::Export { confirm, error, .. }) = &mut session.modal {
-                    *confirm = value;
-                    *error = None;
-                }
-            }
-            Message::ExportSubmit => {
-                if let Some(Modal::Export {
-                    separate,
-                    password,
-                    confirm,
-                    busy: busy @ false,
-                    error,
-                }) = &mut session.modal
-                {
-                    if *separate {
-                        if password.chars().count() < MIN_MASTER_LENGTH {
-                            *error = Some(format!(
-                                "Le mot de passe doit contenir au moins {MIN_MASTER_LENGTH} caractères"
-                            ));
-                            return Task::none();
-                        }
-                        if password != confirm {
-                            *error = Some("Les deux mots de passe ne correspondent pas".into());
-                            return Task::none();
-                        }
-                    }
-                    *busy = true;
-                    let file_name = format!("coffre-{}.coffre", Local::now().format("%Y-%m-%d"));
-                    return Task::perform(
-                        async move {
-                            rfd::AsyncFileDialog::new()
-                                .set_title("Exporter le coffre")
-                                .set_file_name(file_name)
-                                .add_filter("Coffre chiffré", &["coffre"])
-                                .save_file()
-                                .await
-                                .map(|handle| handle.path().to_path_buf())
-                        },
-                        Message::ExportTo,
-                    );
-                }
-            }
-            Message::ExportTo(target) => {
-                let Some(Modal::Export {
-                    separate,
-                    password,
-                    busy,
-                    ..
-                }) = &mut session.modal
-                else {
-                    return Task::none();
-                };
-                let Some(target) = target else {
-                    *busy = false;
-                    return Task::none();
-                };
-                if *separate {
-                    // Clé distincte : nouveau sel, dérivation Argon2 hors du fil de l'interface.
-                    let password = Zeroizing::new(password.clone());
-                    return Task::perform(
-                        async move { MasterKey::create(&password).map_err(|e| e.to_string()) },
-                        move |key| Message::ExportKey(target.clone(), key),
-                    );
-                }
-                let data = session.vault.encrypt(&session.key);
-                export_file(session, toast, &target, &data);
-            }
-            Message::ExportKey(target, result) => match result {
-                Ok(key) => {
-                    let data = session.vault.encrypt(&key);
-                    export_file(session, toast, &target, &data);
-                }
-                Err(e) => {
-                    if let Some(Modal::Export { busy, error, .. }) = &mut session.modal {
-                        *busy = false;
-                        *error = Some(e);
-                    }
-                }
-            },
-            Message::Import => {
-                return Task::perform(
-                    async {
-                        let handle = rfd::AsyncFileDialog::new()
-                            .set_title("Importer un coffre")
-                            .add_filter("Coffre chiffré", &["coffre"])
-                            .pick_file()
-                            .await?;
-                        Some((handle.file_name(), handle.read().await))
-                    },
-                    Message::ImportPicked,
-                );
-            }
-            Message::ImportPicked(Some((file_name, data))) => {
-                if !crypto::looks_like_vault(&data) {
-                    notify(toast, "Ce fichier n'est pas un coffre valide", ERROR, Icon::Alert);
-                    return Task::none();
-                }
-                session.modal = Some(Modal::Import {
-                    file_name,
-                    data,
-                    password: String::new(),
-                    busy: false,
-                    error: None,
-                });
-                return operation::focus(MODAL_INPUT_ID);
-            }
-            Message::ImportPassword(value) => {
-                if let Some(Modal::Import { password, error, .. }) = &mut session.modal {
-                    *password = value;
-                    *error = None;
-                }
-            }
-            Message::ImportSubmit => {
-                if let Some(Modal::Import {
-                    data,
-                    password,
-                    busy: busy @ false,
-                    ..
-                }) = &mut session.modal
-                {
-                    *busy = true;
-                    let data = data.clone();
-                    let password = Zeroizing::new(password.clone());
-                    return Task::perform(
-                        async move {
-                            Vault::decrypt(&password, &data)
-                                .map(|(vault, _)| vault)
-                                .map_err(|e| e.to_string())
-                        },
-                        Message::Imported,
-                    );
-                }
-            }
-            Message::Imported(result) => match result {
-                Ok(imported) => {
-                    let (added, updated) = session.vault.merge(imported);
-                    session.modal = None;
-                    if save(path, session, toast) {
-                        notify(
-                            toast,
-                            format!("Import terminé · {added} ajoutée(s), {updated} mise(s) à jour"),
-                            SUCCESS,
-                            Icon::Download,
-                        );
-                    }
-                }
-                Err(e) => {
-                    if let Some(Modal::Import { busy, error, password, .. }) = &mut session.modal {
-                        *busy = false;
-                        *error = Some(e);
-                        password.zeroize();
-                    }
-                    return operation::focus(MODAL_INPUT_ID);
-                }
-            },
-
-            Message::OpenChangeMaster => {
-                session.modal = Some(Modal::ChangeMaster {
-                    current: String::new(),
-                    new: String::new(),
-                    confirm: String::new(),
-                    busy: false,
-                    error: None,
-                });
-                return operation::focus(MODAL_INPUT_ID);
-            }
-            Message::ChangeMasterField(field, value) => {
-                if let Some(Modal::ChangeMaster {
-                    current,
-                    new,
-                    confirm,
-                    error,
-                    ..
-                }) = &mut session.modal
-                {
-                    *error = None;
-                    match field {
-                        MasterField::Current => *current = value,
-                        MasterField::New => *new = value,
-                        MasterField::Confirm => *confirm = value,
-                    }
-                }
-            }
-            Message::ChangeMasterSubmit => {
-                if let Some(Modal::ChangeMaster {
-                    current,
-                    new,
-                    confirm,
-                    busy: busy @ false,
-                    error,
-                }) = &mut session.modal
-                {
-                    if new.chars().count() < MIN_MASTER_LENGTH {
-                        *error = Some(format!(
-                            "Le nouveau mot de passe doit contenir au moins {MIN_MASTER_LENGTH} caractères"
-                        ));
-                        return Task::none();
-                    }
-                    if new != confirm {
-                        *error = Some("Les deux mots de passe ne correspondent pas".into());
-                        return Task::none();
-                    }
-                    let data = match std::fs::read(&*path) {
-                        Ok(data) => data,
-                        Err(e) => {
-                            *error = Some(format!("Impossible de lire le coffre : {e}"));
-                            return Task::none();
-                        }
-                    };
-                    *busy = true;
-                    let current = Zeroizing::new(current.clone());
-                    let new = Zeroizing::new(new.clone());
-                    return Task::perform(
-                        async move {
-                            crypto::open(&current, &data)
-                                .map_err(|_| "Le mot de passe actuel est incorrect".to_string())?;
-                            MasterKey::create(&new).map_err(|e| e.to_string())
-                        },
-                        Message::MasterChanged,
-                    );
-                }
-            }
-            Message::MasterChanged(result) => match result {
-                Ok(key) => {
-                    session.key = key;
-                    session.modal = None;
-                    if save(path, session, toast) {
-                        notify(toast, "Mot de passe maître modifié", SUCCESS, Icon::Key);
-                    }
-                }
-                Err(e) => {
-                    if let Some(Modal::ChangeMaster { busy, error, .. }) = &mut session.modal {
-                        *busy = false;
-                        *error = Some(e);
-                    }
-                }
-            },
-
-            Message::Escape => {
-                if session.modal.is_some() {
-                    return self.update(Message::CloseModal);
-                } else if session.editor.is_some() {
-                    session.editor = None;
-                } else if !session.search.is_empty() {
-                    session.search.clear();
-                }
-            }
-            _ => {}
-        }
-
-        Task::none()
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.settings.dark = !self.settings.dark;
+        self.settings.save();
+        style::set_dark(self.settings.dark, cx);
+        cx.notify();
     }
+}
 
-    pub fn view(&self) -> Element<'_, Message> {
-        let content = match &self.screen {
-            Screen::Setup(unlock) => view_unlock(unlock, true, self.custom_file()),
-            Screen::Locked(unlock) => view_unlock(unlock, false, self.custom_file()),
-            Screen::Open(session) => session.view(self.settings.dark),
-        };
+// --- Écran de création / déverrouillage --------------------------------------
 
-        match &self.toast {
-            Some(toast) => stack![content, bottom_center(view_toast(toast)).padding(24)].into(),
-            None => content,
+impl Unlock {
+    fn new(window: &mut Window, cx: &mut Context<CoffreApp>) -> Self {
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Mot de passe maître")
+        });
+        let confirm = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Confirmez le mot de passe")
+        });
+        let subscriptions = [&password, &confirm]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(unlock) = this.unlock_mut() {
+                            unlock.error = None;
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.submit_unlock(window, cx),
+                    _ => {}
+                })
+            })
+            .collect();
+        focus_input(&password, window, cx);
+        Self {
+            password,
+            confirm,
+            busy: false,
+            error: None,
+            _subscriptions: subscriptions,
         }
     }
 }
+
+impl CoffreApp {
+    fn submit_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let creating = matches!(self.screen, Screen::Setup(_));
+        let path = self.path.clone();
+        let Some(unlock) = self.unlock_mut() else {
+            return;
+        };
+        if unlock.busy {
+            return;
+        }
+        let password = input_value(&unlock.password, cx);
+
+        if creating {
+            if password.chars().count() < MIN_MASTER_LENGTH {
+                unlock.error = Some(
+                    format!("Le mot de passe maître doit contenir au moins {MIN_MASTER_LENGTH} caractères")
+                        .into(),
+                );
+                cx.notify();
+                return;
+            }
+            if *password != *input_value(&unlock.confirm, cx) {
+                unlock.error = Some("Les deux mots de passe ne correspondent pas".into());
+                cx.notify();
+                return;
+            }
+            unlock.busy = true;
+            cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { MasterKey::create(&password).map_err(|e| e.to_string()) })
+                    .await;
+                this.update_in(cx, |this, window, cx| this.vault_created(result, window, cx)).ok();
+            })
+            .detach();
+            return;
+        }
+
+        if password.is_empty() {
+            return;
+        }
+        let data = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(e) => {
+                unlock.error = Some(format!("Impossible de lire le coffre : {e}").into());
+                cx.notify();
+                return;
+            }
+        };
+        unlock.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { Vault::decrypt(&password, &data).map_err(|e| e.to_string()) })
+                .await;
+            this.update_in(cx, |this, window, cx| this.vault_opened(result, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn unlock_failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(unlock) = self.unlock_mut() {
+            unlock.busy = false;
+            unlock.error = Some(error.into());
+            let password = unlock.password.clone();
+            clear_input(&password, window, cx);
+            focus_input(&password, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn vault_created(&mut self, result: Result<MasterKey, String>, window: &mut Window, cx: &mut Context<Self>) {
+        let key = match result {
+            Ok(key) => key,
+            Err(error) => return self.unlock_failed(error, window, cx),
+        };
+        let vault = Vault::new();
+        if let Err(e) = vault::write_file(&self.path, &vault.encrypt(&key)) {
+            if let Some(unlock) = self.unlock_mut() {
+                unlock.busy = false;
+                unlock.error = Some(format!("Impossible d'enregistrer le coffre : {e}").into());
+            }
+            cx.notify();
+            return;
+        }
+        self.open_session(vault, key, window, cx);
+        toast(window, cx, Level::Success, "Votre coffre est prêt !");
+    }
+
+    fn vault_opened(
+        &mut self,
+        result: Result<(Vault, MasterKey), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok((vault, key)) => {
+                let count = vault.entries.len();
+                self.open_session(vault, key, window, cx);
+                toast(window, cx, Level::Success, format!("Coffre déverrouillé · {count} éléments"));
+            }
+            Err(error) => self.unlock_failed(error, window, cx),
+        }
+    }
+
+    fn open_session(&mut self, vault: Vault, key: MasterKey, window: &mut Window, cx: &mut Context<Self>) {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Rechercher…"));
+        let subscription = cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        });
+        focus_input(&search, window, cx);
+        self.screen = Screen::Open(Box::new(Session {
+            vault,
+            key,
+            search,
+            filter: Filter::All,
+            selected: None,
+            editor: None,
+            reveal: false,
+            modal: None,
+            next_modal_id: 0,
+            last_activity: Instant::now(),
+            _subscriptions: vec![subscription],
+        }));
+        cx.notify();
+    }
+
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let data = cx
+                .background_executor()
+                .spawn(async {
+                    let handle = rfd::AsyncFileDialog::new()
+                        .set_title("Restaurer une sauvegarde")
+                        .add_filter("Coffre chiffré", &["coffre"])
+                        .pick_file()
+                        .await?;
+                    Some(handle.read().await)
+                })
+                .await;
+            if let Some(data) = data {
+                this.update_in(cx, |this, window, cx| this.restore_picked(data, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn restore_picked(&mut self, data: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Setup(_)) {
+            return;
+        }
+        let error = if !crypto::looks_like_vault(&data) {
+            Some("Ce fichier n'est pas un coffre valide".to_string())
+        } else if let Err(e) = vault::write_file(&self.path, &data) {
+            Some(format!("Impossible de restaurer : {e}"))
+        } else {
+            None
+        };
+        match error {
+            Some(error) => {
+                if let Some(unlock) = self.unlock_mut() {
+                    unlock.error = Some(error.into());
+                }
+            }
+            None => {
+                self.screen = Screen::Locked(Unlock::new(window, cx));
+                toast(window, cx, Level::Info, "Sauvegarde restaurée : saisissez son mot de passe");
+            }
+        }
+        cx.notify();
+    }
+}
+
+// --- Session : navigation et entrées -------------------------------------------
 
 /// Enregistre le coffre ; affiche une erreur et renvoie `false` en cas d'échec.
-/// Écrit l'export, ferme la fenêtre en cas de succès et affiche le résultat.
-fn export_file(session: &mut Session, toast: &mut Option<Toast>, target: &std::path::Path, data: &[u8]) {
-    match vault::write_file(target, data) {
-        Ok(()) => {
-            session.modal = None;
-            notify(
-                toast,
-                format!(
-                    "Coffre exporté vers {}",
-                    target.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                SUCCESS,
-                Icon::Upload,
-            );
-        }
-        Err(e) => {
-            if let Some(Modal::Export { busy, error, .. }) = &mut session.modal {
-                *busy = false;
-                *error = Some(format!("Échec de l'export : {e}"));
-            }
-        }
-    }
-}
-
-fn save(path: &std::path::Path, session: &Session, toast: &mut Option<Toast>) -> bool {
+fn save(path: &Path, session: &Session, window: &mut Window, cx: &mut App) -> bool {
     match vault::write_file(path, &session.vault.encrypt(&session.key)) {
         Ok(()) => true,
         Err(e) => {
-            notify(toast, format!("Échec de l'enregistrement : {e}"), ERROR, Icon::Alert);
+            toast(window, cx, Level::Error, format!("Échec de l'enregistrement : {e}"));
             false
         }
     }
 }
 
-fn notify(toast: &mut Option<Toast>, message: impl Into<String>, color: Color, icon: Icon) {
-    *toast = Some(Toast {
-        message: message.into(),
-        color,
-        icon,
-        until: Instant::now() + TOAST_DURATION,
-    });
-}
+impl CoffreApp {
+    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut() {
+            session.filter = filter;
+            cx.notify();
+        }
+    }
 
-fn shortcut(event: keyboard::Event) -> Option<Message> {
-    let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
-        return None;
-    };
-    match key.as_ref() {
-        keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::Escape),
-        keyboard::Key::Character("n") if modifiers.command() => Some(Message::NewEntry),
-        keyboard::Key::Character("f") if modifiers.command() => Some(Message::FocusSearch),
-        keyboard::Key::Character("l") if modifiers.command() => Some(Message::Lock),
-        keyboard::Key::Character("s") if modifiers.command() => Some(Message::SaveEntry),
-        _ => None,
+    fn select(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut() {
+            session.selected = Some(id);
+            session.editor = None;
+            session.reveal = false;
+            cx.notify();
+        }
+    }
+
+    fn toggle_reveal(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut() {
+            session.reveal = !session.reveal;
+            cx.notify();
+        }
+    }
+
+    fn toggle_favorite(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        if let Some(entry) = session.vault.entries.iter_mut().find(|e| e.id == id) {
+            entry.favorite = !entry.favorite;
+        }
+        save(&path, session, window, cx);
+        cx.notify();
+    }
+
+    fn copy(&mut self, label: &str, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        if value.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        self.clipboard = Some(ClipboardSecret {
+            value: Zeroizing::new(value),
+            clear_at: Instant::now() + CLIPBOARD_TIMEOUT,
+        });
+        toast(
+            window,
+            cx,
+            Level::Success,
+            format!("{label} copié · effacé dans {} s", CLIPBOARD_TIMEOUT.as_secs()),
+        );
+    }
+
+    fn open_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let url = normalize_url(url);
+        if url.starts_with("https://") || url.starts_with("http://") {
+            cx.open_url(&url);
+        } else {
+            toast(window, cx, Level::Error, "Seuls les liens http(s) peuvent être ouverts");
+        }
+    }
+
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.session() {
+            let search = session.search.clone();
+            focus_input(&search, window, cx);
+        }
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        if session.editor.is_some() {
+            session.editor = None;
+            let search = session.search.clone();
+            focus_input(&search, window, cx);
+        } else if !session.search.read(cx).value().is_empty() {
+            let search = session.search.clone();
+            clear_input(&search, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session() else {
+            return;
+        };
+        if session.modal.is_some() {
+            return;
+        }
+        let category = match session.filter {
+            Filter::Category(id) => Some(id),
+            _ => None,
+        };
+        let favorite = session.filter == Filter::Favorites;
+        let form = Form::new(None, category, favorite, &session.vault, window, cx);
+        if let Some(session) = self.session_mut() {
+            session.editor = Some(form);
+        }
+        cx.notify();
+    }
+
+    fn edit_entry(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session() else {
+            return;
+        };
+        let Some(entry) = session.vault.get(id) else {
+            return;
+        };
+        let form = Form::new(Some(entry), entry.category, entry.favorite, &session.vault, window, cx);
+        if let Some(session) = self.session_mut() {
+            session.editor = Some(form);
+        }
+        cx.notify();
+    }
+
+    fn save_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        let Some(form) = &mut session.editor else {
+            return;
+        };
+        if form.title.read(cx).value().trim().is_empty() {
+            form.error = Some("Donnez un titre à cette entrée".into());
+            let title = form.title.clone();
+            focus_input(&title, window, cx);
+            cx.notify();
+            return;
+        }
+        let entry = form.to_entry(form.id.and_then(|id| session.vault.get(id)), cx);
+        let id = entry.id;
+        let is_new = form.id.is_none();
+        session.vault.upsert(entry);
+        session.editor = None;
+        session.selected = Some(id);
+        session.reveal = false;
+        if save(&path, session, window, cx) {
+            toast(
+                window,
+                cx,
+                Level::Success,
+                if is_new { "Entrée créée" } else { "Modifications enregistrées" },
+            );
+        }
+        let search = session.search.clone();
+        focus_input(&search, window, cx);
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut() {
+            session.editor = None;
+            cx.notify();
+        }
+    }
+
+    fn ask_delete(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.session().and_then(|s| s.vault.get(id)) else {
+            return;
+        };
+        let title: SharedString = format!("Supprimer « {} » ?", entry.title).into();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(title.clone())
+                .description("Cette action est définitive. L'entrée sera supprimée de votre coffre.")
+                .confirm()
+                .ok_text("Supprimer")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Annuler")
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |app, cx| app.delete_entry(id, window, cx)).ok();
+                    true
+                })
+        });
+    }
+
+    fn delete_entry(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        session.vault.remove(id);
+        if session.selected == Some(id) {
+            session.selected = None;
+        }
+        if save(&path, session, window, cx) {
+            toast(window, cx, Level::Info, "Entrée supprimée");
+        }
+        cx.notify();
     }
 }
 
-fn activity(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
-    match event {
-        iced::Event::Keyboard(_)
-        | iced::Event::Mouse(mouse::Event::ButtonPressed(_))
-        | iced::Event::Mouse(mouse::Event::WheelScrolled { .. }) => Some(Message::Activity),
-        _ => None,
+// --- Formulaire d'entrée ---------------------------------------------------------
+
+fn category_choices(vault: &Vault) -> Vec<CategoryChoice> {
+    std::iter::once(CategoryChoice {
+        id: None,
+        name: "Aucune".into(),
+    })
+    .chain(vault.sorted_categories().into_iter().map(|c| CategoryChoice {
+        id: Some(c.id),
+        name: c.name.clone().into(),
+    }))
+    .collect()
+}
+
+impl Form {
+    fn new(
+        entry: Option<&Entry>,
+        category: Option<Uuid>,
+        favorite: bool,
+        vault: &Vault,
+        window: &mut Window,
+        cx: &mut Context<CoffreApp>,
+    ) -> Self {
+        let text_input = |placeholder: &'static str, value: &str, window: &mut Window, cx: &mut Context<CoffreApp>| {
+            let value = value.to_string();
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
+        };
+        let title = text_input("ex. GitHub, Banque, Netflix…", entry.map_or("", |e| &e.title), window, cx);
+        let username = text_input("nom@exemple.fr", entry.map_or("", |e| &e.username), window, cx);
+        let password = text_input("Mot de passe", entry.map_or("", |e| &e.password), window, cx);
+        password.update(cx, |state, cx| state.set_masked(true, window, cx));
+        let url = text_input("https://exemple.fr", entry.map_or("", |e| &e.url), window, cx);
+        let tags = text_input(
+            "perso, important… (séparés par des virgules)",
+            &entry.map(|e| e.tags.join(", ")).unwrap_or_default(),
+            window,
+            cx,
+        );
+        let description_text = entry.map(|e| e.description.clone()).unwrap_or_default();
+        let description = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(5)
+                .placeholder("Notes, questions secrètes, codes de récupération…")
+                .default_value(description_text)
+        });
+
+        let choices = category_choices(vault);
+        let selected = choices.iter().position(|c| c.id == category).map(IndexPath::new);
+        let category_select = cx.new(|cx| SelectState::new(choices, selected, window, cx));
+
+        let options = generator::Options::default();
+        let length = cx.new(|_| {
+            SliderState::new()
+                .min(8.0)
+                .max(64.0)
+                .step(1.0)
+                .default_value(options.length as f32)
+        });
+
+        let mut subscriptions: Vec<Subscription> = [&title, &username, &password, &url, &tags]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(form) = this.session_mut().and_then(|s| s.editor.as_mut()) {
+                            form.error = None;
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.save_entry(window, cx),
+                    _ => {}
+                })
+            })
+            .collect();
+        subscriptions.push(cx.subscribe_in(
+            &category_select,
+            window,
+            |this, _, event: &SelectEvent<Vec<CategoryChoice>>, _, cx| {
+                let SelectEvent::Confirm(value) = event;
+                if let Some(form) = this.session_mut().and_then(|s| s.editor.as_mut()) {
+                    form.category = value.flatten();
+                }
+                cx.notify();
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &length,
+            window,
+            |this, _, event: &SliderEvent, window, cx| {
+                if let SliderEvent::Change(value) = event
+                    && let Some(form) = this.session_mut().and_then(|s| s.editor.as_mut())
+                {
+                    form.generator.length = value.start().round() as u8;
+                    form.regenerate(window, cx);
+                    cx.notify();
+                }
+            },
+        ));
+        focus_input(&title, window, cx);
+
+        Self {
+            id: entry.map(|e| e.id),
+            title,
+            username,
+            password,
+            url,
+            tags,
+            description,
+            category,
+            category_select,
+            favorite,
+            generator: options,
+            show_generator: false,
+            length,
+            error: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn to_entry(&self, previous: Option<&Entry>, cx: &App) -> Entry {
+        let now = Utc::now();
+        let mut tags: Vec<String> = Vec::new();
+        for tag in self.tags.read(cx).value().split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                tags.push(tag.to_string());
+            }
+        }
+        let password = self.password.read(cx).value().to_string();
+        let password_changed = previous.is_none_or(|p| p.password != password);
+        let mut description = self.description.read(cx).value().to_string();
+        description.truncate(description.trim_end().len());
+
+        Entry {
+            id: self.id.unwrap_or_else(Uuid::new_v4),
+            title: self.title.read(cx).value().trim().to_string(),
+            username: self.username.read(cx).value().trim().to_string(),
+            url: self.url.read(cx).value().trim().to_string(),
+            description,
+            tags,
+            category: self.category,
+            legacy_category: None,
+            favorite: self.favorite,
+            created_at: previous.map_or(now, |p| p.created_at),
+            updated_at: now,
+            password_changed_at: if password_changed && !password.is_empty() {
+                Some(now)
+            } else {
+                previous.and_then(|p| p.password_changed_at)
+            },
+            password,
+        }
+    }
+
+    fn set_password(&self, value: String, window: &mut Window, cx: &mut App) {
+        self.password.update(cx, |state, cx| {
+            state.set_value(value, window, cx);
+            state.set_masked(false, window, cx);
+        });
+    }
+
+    fn generate(&self, window: &mut Window, cx: &mut App) {
+        self.set_password(generator::generate(&self.generator), window, cx);
+    }
+
+    /// Quand le panneau du générateur est ouvert, chaque réglage produit un nouveau mot de passe.
+    fn regenerate(&self, window: &mut Window, cx: &mut App) {
+        if self.show_generator {
+            self.generate(window, cx);
+        }
+    }
+}
+
+impl CoffreApp {
+    fn with_form(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Form, &mut Context<Self>)) {
+        if let Some(form) = self.session_mut().and_then(|s| s.editor.as_mut()) {
+            f(form, cx);
+            cx.notify();
+        }
+    }
+}
+
+// --- Fenêtres modales ----------------------------------------------------------
+
+impl CoffreApp {
+    fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
+        let inputs: Vec<Entity<InputState>> = match &modal {
+            Modal::Import { password, .. } => vec![password.clone()],
+            Modal::ChangeMaster { current, new, confirm, .. } => {
+                vec![current.clone(), new.clone(), confirm.clone()]
+            }
+            Modal::Export { password, confirm, .. } => vec![password.clone(), confirm.clone()],
+            Modal::Category { name, .. } => vec![name.clone()],
+        };
+        let subscriptions = inputs
+            .iter()
+            .map(|input| {
+                cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.touch();
+                        if let Some(state) = this.session_mut().and_then(|s| s.modal.as_mut()) {
+                            state.modal.set_error(None);
+                            if let Modal::Category { confirm_delete, .. } = &mut state.modal {
+                                *confirm_delete = false;
+                            }
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.submit_modal(window, cx),
+                    _ => {}
+                })
+            })
+            .collect();
+
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        let id = session.next_modal_id;
+        session.next_modal_id += 1;
+        session.modal = Some(ModalState {
+            id,
+            modal,
+            _subscriptions: subscriptions,
+        });
+
+        let this = cx.entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            this.update(cx, |app, cx| app.render_modal(id, dialog, window, cx))
+        });
+        cx.notify();
+    }
+
+    /// Ferme la fenêtre modale depuis l'application (après une action réussie).
+    fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut()
+            && session.modal.take().is_some()
+        {
+            window.defer(cx, |window, cx| window.close_dialog(cx));
+        }
+        cx.notify();
+    }
+
+    /// La fenêtre a été fermée par l'utilisateur (Échap, clic à côté, Annuler).
+    fn modal_dismissed(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut()
+            && session.modal.as_ref().is_some_and(|m| m.id == id)
+        {
+            session.modal = None;
+            cx.notify();
+        }
+    }
+
+    fn modal_mut(&mut self) -> Option<&mut Modal> {
+        self.session_mut()
+            .and_then(|s| s.modal.as_mut())
+            .map(|state| &mut state.modal)
+    }
+
+    fn set_modal_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        if let Some(modal) = self.modal_mut() {
+            modal.set_error(Some(error.into()));
+        }
+        cx.notify();
+    }
+
+    fn submit_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.modal_mut() {
+            Some(Modal::Import { .. }) => self.import_submit(window, cx),
+            Some(Modal::ChangeMaster { .. }) => self.change_master_submit(window, cx),
+            Some(Modal::Export { .. }) => self.export_submit(window, cx),
+            Some(Modal::Category { .. }) => self.save_category(window, cx),
+            None => {}
+        }
+    }
+
+    fn new_input(placeholder: &'static str, masked: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(masked))
+    }
+
+    // Catégories
+
+    fn open_category(&mut self, id: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session() else {
+            return;
+        };
+        let (value, color) = match id.and_then(|id| session.vault.category(id)) {
+            Some(category) => (category.name.clone(), category.color),
+            None if id.is_some() => return,
+            None => (
+                String::new(),
+                (session.vault.categories.len() % style::CATEGORY_COLORS.len()) as u8,
+            ),
+        };
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("ex. Administratif, Santé, Maison…")
+                .default_value(value)
+        });
+        self.open_modal(
+            Modal::Category {
+                id,
+                name,
+                color,
+                confirm_delete: false,
+                error: None,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn set_category_color(&mut self, value: u8, cx: &mut Context<Self>) {
+        if let Some(Modal::Category { color, confirm_delete, .. }) = self.modal_mut() {
+            *color = value;
+            *confirm_delete = false;
+        }
+        cx.notify();
+    }
+
+    fn save_category(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        let Some(ModalState {
+            modal: Modal::Category { id, name, color, error, .. },
+            ..
+        }) = &mut session.modal
+        else {
+            return;
+        };
+        let trimmed = name.read(cx).value().trim().to_string();
+        if let Err(e) = session.vault.validate_category_name(&trimmed, *id) {
+            *error = Some(e.into());
+            cx.notify();
+            return;
+        }
+        let is_new = id.is_none();
+        let category = Category {
+            id: id.unwrap_or_else(Uuid::new_v4),
+            name: trimmed,
+            color: *color,
+        };
+        let category_id = category.id;
+        session.vault.upsert_category(category);
+        if is_new && session.editor.is_none() {
+            session.filter = Filter::Category(category_id);
+        }
+        // La liste déroulante du formulaire suit les catégories ; une nouvelle catégorie
+        // créée depuis le formulaire y est choisie directement.
+        if let Some(form) = &mut session.editor {
+            if is_new {
+                form.category = Some(category_id);
+            }
+            let choices = category_choices(&session.vault);
+            let selected = form.category;
+            form.category_select.update(cx, |state, cx| {
+                state.set_items(choices, window, cx);
+                state.set_selected_value(&selected, window, cx);
+            });
+        }
+        let saved = save(&path, session, window, cx);
+        self.close_modal(window, cx);
+        if saved {
+            toast(
+                window,
+                cx,
+                Level::Success,
+                if is_new { "Catégorie créée" } else { "Catégorie modifiée" },
+            );
+        }
+    }
+
+    fn delete_category(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        let Some(ModalState {
+            modal: Modal::Category { id: Some(id), confirm_delete, .. },
+            ..
+        }) = &mut session.modal
+        else {
+            return;
+        };
+        // Premier clic : demande de confirmation ; second clic : suppression.
+        if !*confirm_delete {
+            *confirm_delete = true;
+            cx.notify();
+            return;
+        }
+        let id = *id;
+        session.vault.remove_category(id);
+        if session.filter == Filter::Category(id) {
+            session.filter = Filter::All;
+        }
+        if let Some(form) = &mut session.editor {
+            if form.category == Some(id) {
+                form.category = None;
+            }
+            let choices = category_choices(&session.vault);
+            let selected = form.category;
+            form.category_select.update(cx, |state, cx| {
+                state.set_items(choices, window, cx);
+                state.set_selected_value(&selected, window, cx);
+            });
+        }
+        let saved = save(&path, session, window, cx);
+        self.close_modal(window, cx);
+        if saved {
+            toast(window, cx, Level::Info, "Catégorie supprimée");
+        }
+    }
+
+    // Export
+
+    fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let password = Self::new_input("Mot de passe", true, window, cx);
+        let confirm = Self::new_input("Confirmez le mot de passe", true, window, cx);
+        self.open_modal(
+            Modal::Export {
+                separate: false,
+                password,
+                confirm,
+                busy: false,
+                error: None,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn export_separate(&mut self, value: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Modal::Export { separate, error, password, .. }) = self.modal_mut() {
+            *separate = value;
+            *error = None;
+            if value {
+                let password = password.clone();
+                focus_input(&password, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn export_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::Export {
+            separate,
+            password,
+            confirm,
+            busy: busy @ false,
+            error,
+        }) = self.modal_mut()
+        else {
+            return;
+        };
+        let separate = *separate;
+        if separate {
+            let value = input_value(password, cx);
+            if value.chars().count() < MIN_MASTER_LENGTH {
+                *error = Some(format!("Le mot de passe doit contenir au moins {MIN_MASTER_LENGTH} caractères").into());
+                cx.notify();
+                return;
+            }
+            if *value != *input_value(confirm, cx) {
+                *error = Some("Les deux mots de passe ne correspondent pas".into());
+                cx.notify();
+                return;
+            }
+        }
+        *busy = true;
+        let password = separate.then(|| input_value(password, cx));
+        cx.notify();
+
+        let file_name = format!("coffre-{}.coffre", Local::now().format("%Y-%m-%d"));
+        cx.spawn_in(window, async move |this, cx| {
+            let target = cx
+                .background_executor()
+                .spawn(async move {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Exporter le coffre")
+                        .set_file_name(file_name)
+                        .add_filter("Coffre chiffré", &["coffre"])
+                        .save_file()
+                        .await
+                        .map(|handle| handle.path().to_path_buf())
+                })
+                .await;
+            let Some(target) = target else {
+                this.update(cx, |this, cx| {
+                    if let Some(Modal::Export { busy, .. }) = this.modal_mut() {
+                        *busy = false;
+                    }
+                    cx.notify();
+                })
+                .ok();
+                return;
+            };
+            // Clé distincte : nouveau sel, dérivation Argon2 hors du fil de l'interface.
+            let key = match password {
+                Some(password) => Some(
+                    cx.background_executor()
+                        .spawn(async move { MasterKey::create(&password).map_err(|e| e.to_string()) })
+                        .await,
+                ),
+                None => None,
+            };
+            this.update_in(cx, |this, window, cx| this.export_to(&target, key, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn export_to(
+        &mut self,
+        target: &Path,
+        key: Option<Result<MasterKey, String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        let data = match &key {
+            None => session.vault.encrypt(&session.key),
+            Some(Ok(key)) => session.vault.encrypt(key),
+            Some(Err(e)) => {
+                let e = e.clone();
+                if let Some(Modal::Export { busy, .. }) = self.modal_mut() {
+                    *busy = false;
+                }
+                return self.set_modal_error(e, cx);
+            }
+        };
+        match vault::write_file(target, &data) {
+            Ok(()) => {
+                self.close_modal(window, cx);
+                toast(
+                    window,
+                    cx,
+                    Level::Success,
+                    format!(
+                        "Coffre exporté vers {}",
+                        target.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                );
+            }
+            Err(e) => {
+                if let Some(Modal::Export { busy, .. }) = self.modal_mut() {
+                    *busy = false;
+                }
+                self.set_modal_error(format!("Échec de l'export : {e}"), cx);
+            }
+        }
+    }
+
+    // Import
+
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async {
+                    let handle = rfd::AsyncFileDialog::new()
+                        .set_title("Importer un coffre")
+                        .add_filter("Coffre chiffré", &["coffre"])
+                        .pick_file()
+                        .await?;
+                    Some((handle.file_name(), handle.read().await))
+                })
+                .await;
+            if let Some((file_name, data)) = picked {
+                this.update_in(cx, |this, window, cx| this.import_picked(file_name, data, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn import_picked(&mut self, file_name: String, data: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session().is_none() {
+            return;
+        }
+        if !crypto::looks_like_vault(&data) {
+            toast(window, cx, Level::Error, "Ce fichier n'est pas un coffre valide");
+            return;
+        }
+        let password = Self::new_input("Mot de passe", true, window, cx);
+        self.open_modal(
+            Modal::Import {
+                file_name,
+                data,
+                password,
+                busy: false,
+                error: None,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn import_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::Import {
+            data,
+            password,
+            busy: busy @ false,
+            ..
+        }) = self.modal_mut()
+        else {
+            return;
+        };
+        let password = input_value(password, cx);
+        if password.is_empty() {
+            return;
+        }
+        *busy = true;
+        let data = data.clone();
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    Vault::decrypt(&password, &data)
+                        .map(|(vault, _)| vault)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| this.imported(result, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn imported(&mut self, result: Result<Vault, String>, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let Some(session) = self.session_mut() else {
+            return;
+        };
+        match result {
+            Ok(imported) => {
+                let (added, updated) = session.vault.merge(imported);
+                let saved = save(&path, session, window, cx);
+                self.close_modal(window, cx);
+                if saved {
+                    toast(
+                        window,
+                        cx,
+                        Level::Success,
+                        format!("Import terminé · {added} ajoutée(s), {updated} mise(s) à jour"),
+                    );
+                }
+            }
+            Err(e) => {
+                if let Some(Modal::Import { busy, error, password, .. }) = self.modal_mut() {
+                    *busy = false;
+                    *error = Some(e.into());
+                    let password = password.clone();
+                    clear_input(&password, window, cx);
+                    focus_input(&password, window, cx);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    // Mot de passe maître
+
+    fn open_change_master(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = Self::new_input("Mot de passe actuel", true, window, cx);
+        let new = Self::new_input("Nouveau mot de passe", true, window, cx);
+        let confirm = Self::new_input("Confirmez le nouveau mot de passe", true, window, cx);
+        self.open_modal(
+            Modal::ChangeMaster {
+                current,
+                new,
+                confirm,
+                busy: false,
+                error: None,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn change_master_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let Some(Modal::ChangeMaster {
+            current,
+            new,
+            confirm,
+            busy: busy @ false,
+            error,
+        }) = self.modal_mut()
+        else {
+            return;
+        };
+        let new_value = input_value(new, cx);
+        if new_value.chars().count() < MIN_MASTER_LENGTH {
+            *error = Some(
+                format!("Le nouveau mot de passe doit contenir au moins {MIN_MASTER_LENGTH} caractères").into(),
+            );
+            cx.notify();
+            return;
+        }
+        if *new_value != *input_value(confirm, cx) {
+            *error = Some("Les deux mots de passe ne correspondent pas".into());
+            cx.notify();
+            return;
+        }
+        let data = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(e) => {
+                *error = Some(format!("Impossible de lire le coffre : {e}").into());
+                cx.notify();
+                return;
+            }
+        };
+        *busy = true;
+        let current = input_value(current, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crypto::open(&current, &data).map_err(|_| "Le mot de passe actuel est incorrect".to_string())?;
+                    MasterKey::create(&new_value).map_err(|e| e.to_string())
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| this.master_changed(result, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn master_changed(&mut self, result: Result<MasterKey, String>, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        match result {
+            Ok(key) => {
+                let Some(session) = self.session_mut() else {
+                    return;
+                };
+                session.key = key;
+                let saved = save(&path, session, window, cx);
+                self.close_modal(window, cx);
+                if saved {
+                    toast(window, cx, Level::Success, "Mot de passe maître modifié");
+                }
+            }
+            Err(e) => {
+                if let Some(Modal::ChangeMaster { busy, .. }) = self.modal_mut() {
+                    *busy = false;
+                }
+                self.set_modal_error(e, cx);
+            }
+        }
     }
 }
 
@@ -1143,21 +1554,7 @@ fn url_host(url: &str) -> &str {
 }
 
 impl Session {
-    fn new(vault: Vault, key: MasterKey) -> Self {
-        Self {
-            vault,
-            key,
-            search: String::new(),
-            filter: Filter::All,
-            selected: None,
-            editor: None,
-            reveal: false,
-            modal: None,
-            last_activity: Instant::now(),
-        }
-    }
-
-    fn visible(&self) -> Vec<&Entry> {
+    fn visible(&self, query: &str) -> Vec<&Entry> {
         let mut entries: Vec<&Entry> = self
             .vault
             .entries
@@ -1168,436 +1565,738 @@ impl Session {
                 Filter::Uncategorized => e.category.is_none(),
                 Filter::Category(id) => e.category == Some(id),
             })
-            .filter(|e| e.matches(self.search.trim()))
+            .filter(|e| e.matches(query.trim()))
             .collect();
         entries.sort_by_key(|e| (!e.favorite, e.title.to_lowercase()));
         entries
     }
+}
 
-    fn view(&self, dark: bool) -> Element<'_, Message> {
-        let main = row![
-            self.view_nav(dark),
-            rule::vertical(1),
-            self.view_list(),
-            rule::vertical(1),
-            self.view_detail(),
-        ]
-        .height(Fill);
+// --- Vues ------------------------------------------------------------------------
 
-        match &self.modal {
-            Some(modal) => with_modal(main, self.view_modal(modal)),
-            None => main.into(),
+impl Render for CoffreApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title: SharedString = match self.session() {
+            Some(session) => format!("Coffre — {} éléments", session.vault.entries.len()).into(),
+            None => "Coffre".into(),
+        };
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
         }
-    }
 
-    fn view_nav(&self, dark: bool) -> Element<'_, Message> {
-        let entries = &self.vault.entries;
-        let nav_item = |icon: Element<'static, Message>, label: String, count: usize, filter: Filter| {
-            button(
-                row![
-                    icon,
-                    text(label).size(14),
-                    space::horizontal(),
-                    dim(count.to_string()).size(12)
-                ]
-                .spacing(10)
-                .align_y(Center),
-            )
-            .width(Fill)
-            .padding([8, 10])
-            .style(style::list_item(self.filter == filter))
-            .on_press(Message::SetFilter(filter))
+        // Sans élément actif, la fenêtre reprend le focus pour que les raccourcis restent actifs.
+        if window.focused(cx).is_none() {
+            self.focus.focus(window, cx);
+        }
+
+        let content = match &self.screen {
+            Screen::Setup(unlock) => self.view_unlock(unlock, true, cx).into_any_element(),
+            Screen::Locked(unlock) => self.view_unlock(unlock, false, cx).into_any_element(),
+            Screen::Open(session) => self.view_session(session, cx).into_any_element(),
         };
 
-        let mut categories = column![].spacing(2);
-        for category in self.vault.sorted_categories() {
-            let count = entries.iter().filter(|e| e.category == Some(category.id)).count();
-            let item = nav_item(
-                dot(style::category_color(category.color)),
-                category.name.clone(),
-                count,
-                Filter::Category(category.id),
+        let theme = cx.theme();
+        div()
+            .id("coffre")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .on_action(cx.listener(|this, _: &NewEntry, window, cx| this.new_entry(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
+            .on_action(cx.listener(|this, _: &LockVault, window, cx| this.lock(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveEntry, window, cx| this.save_entry(window, cx)))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.touch()))
+            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| this.touch()))
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, _, _| this.touch()))
+            .child(content)
+    }
+}
+
+impl CoffreApp {
+    fn view_unlock(&self, unlock: &Unlock, creating: bool, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let logo = div()
+            .size(px(70.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.primary)
+            .child(sized_icon(if creating { Icon::Shield } else { Icon::Lock }, 34.).text_color(hex(0xffffff)));
+
+        let mut form = v_flex()
+            .w_full()
+            .gap_3()
+            .child(Input::new(&unlock.password).large().mask_toggle());
+        if creating {
+            let password = unlock.password.read(cx).value();
+            form = form
+                .child(Input::new(&unlock.confirm).large().mask_toggle())
+                .child(strength_meter("unlock-strength", &password, &[], cx))
+                .child(Alert::warning(
+                    "unlock-warning",
+                    "Ce mot de passe ne peut pas être récupéré : ne l'oubliez pas !",
+                ));
+        }
+        if let Some(error) = &unlock.error {
+            form = form.child(Alert::error("unlock-error", error.clone()));
+        }
+        let label = match (creating, unlock.busy) {
+            (true, false) => "Créer mon coffre",
+            (true, true) => "Création…",
+            (false, false) => "Déverrouiller",
+            (false, true) => "Déverrouillage…",
+        };
+        form = form.child(
+            Button::new("unlock-submit")
+                .primary()
+                .large()
+                .w_full()
+                .label(label)
+                .loading(unlock.busy)
+                .disabled(unlock.busy)
+                .on_click(cx.listener(|this, _, window, cx| this.submit_unlock(window, cx))),
+        );
+        if creating {
+            form = form.child(
+                h_flex().justify_center().child(
+                    Button::new("restore")
+                        .ghost()
+                        .small()
+                        .label("Restaurer une sauvegarde existante…")
+                        .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
+                ),
             );
-            // Le bouton de modification apparaît au survol, par-dessus le compteur.
-            let edit = container(
-                tooltip(
-                    button(icons::themed(Icon::Edit, 13.0))
-                        .padding(6)
-                        .style(style::nav_edit)
-                        .on_press(Message::EditCategory(category.id)),
-                    tip("Modifier la catégorie"),
-                    tooltip::Position::Right,
-                )
-                .style(style::modal_card),
+        }
+
+        let card = v_flex()
+            .w(px(440.))
+            .p(px(36.))
+            .gap_4()
+            .items_center()
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(16.))
+            .shadow_lg()
+            .child(logo)
+            .child(
+                div()
+                    .text_size(px(26.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(if creating { "Bienvenue dans Coffre" } else { "Coffre verrouillé" }),
             )
-            .align_right(Fill)
-            .center_y(Fill)
-            .padding(Padding::ZERO.right(4));
-            categories = categories.push(hover(item, edit));
+            .child(
+                div()
+                    .text_sm()
+                    .text_center()
+                    .text_color(theme.muted_foreground)
+                    .child(if creating {
+                        "Choisissez un mot de passe maître pour protéger vos identifiants."
+                    } else {
+                        "Saisissez votre mot de passe maître pour continuer."
+                    }),
+            )
+            .when_some(self.custom_file(), |card, name| {
+                card.child(
+                    h_flex()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(theme.primary.opacity(0.16))
+                        .text_color(theme.primary)
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(sized_icon(Icon::Key, 14.).text_color(theme.primary))
+                        .child(name),
+                )
+            })
+            .child(form);
+
+        div().size_full().flex().items_center().justify_center().child(card)
+    }
+
+    fn view_session(&self, session: &Session, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .size_full()
+            .items_start()
+            .child(self.view_nav(session, cx))
+            .child(div().w_px().h_full().bg(theme.border))
+            .child(self.view_list(session, cx))
+            .child(div().w_px().h_full().bg(theme.border))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.view_detail(session, cx)),
+            )
+    }
+
+    fn view_nav(&self, session: &Session, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let entries = &session.vault.entries;
+        let dark = self.settings.dark;
+
+        let nav_item = |id: SharedString, icon: AnyElement, label: SharedString, count: usize, filter: Filter| {
+            let selected = session.filter == filter;
+            h_flex()
+                .id(id)
+                .w_full()
+                .gap_2p5()
+                .px_2p5()
+                .py_2()
+                .rounded(px(10.))
+                .cursor_pointer()
+                .when(selected, |item| item.bg(theme.primary.opacity(0.18)))
+                .when(!selected, |item| item.hover(|style| style.bg(theme.accent)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
+                .child(icon)
+                .child(div().flex_1().min_w_0().truncate().text_sm().child(label))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(count.to_string()),
+                )
+        };
+
+        let mut categories = v_flex().gap_0p5();
+        for category in session.vault.sorted_categories() {
+            let count = entries.iter().filter(|e| e.category == Some(category.id)).count();
+            let group: SharedString = format!("category-{}", category.id).into();
+            let id = category.id;
+            // Le bouton de modification apparaît au survol, par-dessus le compteur.
+            categories = categories.child(
+                div()
+                    .relative()
+                    .group(group.clone())
+                    .child(nav_item(
+                        format!("nav-{}", category.id).into(),
+                        dot(style::category_color(category.color)).into_any_element(),
+                        category.name.clone().into(),
+                        count,
+                        Filter::Category(category.id),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_1()
+                            .flex()
+                            .items_center()
+                            .invisible()
+                            .group_hover(group, |style| style.visible())
+                            .child(
+                                Button::new(SharedString::from(format!("edit-{}", category.id)))
+                                    .secondary()
+                                    .xsmall()
+                                    .icon(UiIcon::new(Icon::Edit))
+                                    .tooltip("Modifier la catégorie")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_category(Some(id), window, cx)
+                                    })),
+                            ),
+                    ),
+            );
         }
         let uncategorized = entries.iter().filter(|e| e.category.is_none()).count();
         if uncategorized > 0 {
-            categories = categories.push(nav_item(
-                dot(style::muted(&style::theme(dark))),
+            categories = categories.child(nav_item(
+                "nav-uncategorized".into(),
+                dot(theme.muted_foreground).into_any_element(),
                 "Sans catégorie".into(),
                 uncategorized,
                 Filter::Uncategorized,
             ));
         }
 
-        let categories_header = row![
-            section_label("Catégories"),
-            space::horizontal(),
-            tooltip(
-                button(icons::themed(Icon::Plus, 14.0))
-                    .padding(4)
-                    .style(style::ghost)
-                    .on_press(Message::NewCategory),
-                tip("Nouvelle catégorie"),
-                tooltip::Position::Right,
-            )
-            .style(style::modal_card),
-        ]
-        .align_y(Center)
-        .padding(Padding::ZERO.right(6));
-
-        let action = |icon: Icon, label: &'static str, message: Message| {
-            button(
-                row![icons::themed(icon, 16.0), text(label).size(14)]
-                    .spacing(10)
-                    .align_y(Center),
-            )
-            .width(Fill)
-            .padding([8, 10])
-            .style(style::ghost)
-            .on_press(message)
+        let action = |id: &'static str, icon: Icon, label: &'static str| {
+            Button::new(id)
+                .ghost()
+                .w_full()
+                .justify_start()
+                .icon(UiIcon::new(icon))
+                .label(label)
         };
 
-        let content = column![
-            row![
-                icons::colored(Icon::Shield, 26.0, INFO),
-                text("Coffre").size(22).font(bold())
-            ]
-            .spacing(10)
-            .align_y(Center),
-            Space::new().height(20),
-            section_label("Coffre"),
-            nav_item(icons::themed(Icon::Grid, 16.0), "Tous les éléments".into(), entries.len(), Filter::All),
-            nav_item(
-                icons::themed(Icon::Star, 16.0),
+        v_flex()
+            .w(px(230.))
+            .flex_none()
+            .h_full()
+            .p_4()
+            .gap_1()
+            .bg(theme.sidebar)
+            .child(
+                h_flex()
+                    .gap_2p5()
+                    .pb_5()
+                    .child(sized_icon(Icon::Shield, 26.).text_color(theme.primary))
+                    .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("Coffre")),
+            )
+            .child(section_label("Coffre", cx))
+            .child(nav_item(
+                "nav-all".into(),
+                sized_icon(Icon::Grid, 16.).into_any_element(),
+                "Tous les éléments".into(),
+                entries.len(),
+                Filter::All,
+            ))
+            .child(nav_item(
+                "nav-favorites".into(),
+                sized_icon(Icon::Star, 16.).into_any_element(),
                 "Favoris".into(),
                 entries.iter().filter(|e| e.favorite).count(),
-                Filter::Favorites
-            ),
-            Space::new().height(14),
-            categories_header,
-            scrollable(categories).height(Fill),
-            action(Icon::Download, "Importer…", Message::Import),
-            action(Icon::Upload, "Exporter…", Message::Export),
-            action(Icon::Key, "Mot de passe maître", Message::OpenChangeMaster),
-            action(
-                if dark { Icon::Sun } else { Icon::Moon },
-                if dark { "Thème clair" } else { "Thème sombre" },
-                Message::ToggleTheme
-            ),
-            action(Icon::Lock, "Verrouiller", Message::Lock),
-        ]
-        .spacing(4)
-        .padding(16);
-
-        container(content)
-            .width(230)
-            .height(Fill)
-            .style(style::nav_panel)
-            .into()
+                Filter::Favorites,
+            ))
+            .child(
+                h_flex()
+                    .pt_3()
+                    .pr_1()
+                    .justify_between()
+                    .child(section_label("Catégories", cx))
+                    .child(
+                        Button::new("new-category")
+                            .ghost()
+                            .xsmall()
+                            .icon(UiIcon::new(Icon::Plus))
+                            .tooltip("Nouvelle catégorie")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_category(None, window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("categories")
+                    .flex_1()
+                    .min_h_0()
+                    .child(categories)
+                    .overflow_y_scrollbar(),
+            )
+            .child(
+                action("import", Icon::Download, "Importer…")
+                    .on_click(cx.listener(|this, _, window, cx| this.import(window, cx))),
+            )
+            .child(
+                action("export", Icon::Upload, "Exporter…")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx))),
+            )
+            .child(
+                action("master", Icon::Key, "Mot de passe maître")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_change_master(window, cx))),
+            )
+            .child(
+                action(
+                    "theme",
+                    if dark { Icon::Sun } else { Icon::Moon },
+                    if dark { "Thème clair" } else { "Thème sombre" },
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+            )
+            .child(
+                action("lock", Icon::Lock, "Verrouiller")
+                    .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
+            )
     }
 
-    fn view_list(&self) -> Element<'_, Message> {
-        let title = match self.filter {
-            Filter::All => "Tous les éléments".to_string(),
-            Filter::Favorites => "Favoris".to_string(),
-            Filter::Uncategorized => "Sans catégorie".to_string(),
-            Filter::Category(id) => self
+    fn view_list(&self, session: &Session, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let title: SharedString = match session.filter {
+            Filter::All => "Tous les éléments".into(),
+            Filter::Favorites => "Favoris".into(),
+            Filter::Uncategorized => "Sans catégorie".into(),
+            Filter::Category(id) => session
                 .vault
                 .category(id)
                 .map(|c| c.name.clone())
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into(),
         };
 
-        let mut heading = row![text(title).size(18).font(bold()).wrapping(text::Wrapping::None)]
-            .spacing(4)
-            .align_y(Center)
-            .width(Fill);
-        if let Filter::Category(id) = self.filter {
-            heading = heading.push(icon_button(Icon::Edit, "Modifier la catégorie", Message::EditCategory(id)));
-        }
-
-        let header = row![
-            heading,
-            tooltip(
-                button(
-                    row![
-                        icons::colored(Icon::Plus, 14.0, Color::WHITE),
-                        text("Nouveau").size(14)
-                    ]
-                    .spacing(6)
-                    .align_y(Center)
-                )
-                .padding([7, 12])
-                .style(style::primary)
-                .on_press(Message::NewEntry),
-                tip("Nouvelle entrée (Ctrl+N)"),
-                tooltip::Position::Bottom,
+        let header = h_flex()
+            .gap_1()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    .child(title),
             )
-            .style(style::modal_card),
-        ]
-        .align_y(Center);
+            .when_some(
+                match session.filter {
+                    Filter::Category(id) => Some(id),
+                    _ => None,
+                },
+                |header, id| {
+                    header.child(
+                        Button::new("edit-current-category")
+                            .ghost()
+                            .small()
+                            .icon(UiIcon::new(Icon::Edit))
+                            .tooltip("Modifier la catégorie")
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_category(Some(id), window, cx))),
+                    )
+                },
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("new-entry")
+                    .primary()
+                    .icon(UiIcon::new(Icon::Plus))
+                    .label("Nouveau")
+                    .tooltip("Nouvelle entrée (Ctrl+N)")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_entry(window, cx))),
+            );
 
-        let search = stack![
-            text_input("Rechercher…", &self.search)
-                .id(SEARCH_ID)
-                .on_input(Message::Search)
-                .padding(Padding::new(10.0).left(36))
-                .size(14)
-                .style(style::input),
-            container(icons::themed(Icon::Search, 16.0)).padding(Padding::ZERO.left(12).top(11)),
-        ];
-
-        let entries = self.visible();
-        let list: Element<'_, Message> = if entries.is_empty() {
-            let (message, hint) = if self.vault.entries.is_empty() {
+        let query = session.search.read(cx).value();
+        let entries = session.visible(&query);
+        let count = entries.len();
+        let list = if entries.is_empty() {
+            let (message, hint) = if session.vault.entries.is_empty() {
                 ("Votre coffre est vide", "Créez votre première entrée avec « Nouveau »")
-            } else if self.search.trim().is_empty() && matches!(self.filter, Filter::Category(_)) {
+            } else if query.trim().is_empty() && matches!(session.filter, Filter::Category(_)) {
                 ("Cette catégorie est vide", "Ajoutez-y une entrée avec « Nouveau »")
             } else {
                 ("Aucun résultat", "Essayez une autre recherche ou un autre filtre")
             };
-            center(
-                column![
-                    icons::themed(Icon::Search, 28.0),
-                    text(message).size(15).font(semibold()),
-                    dim(hint).size(12).center(),
-                ]
-                .spacing(8)
-                .align_x(Center),
-            )
-            .into()
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(sized_icon(Icon::Search, 28.).text_color(theme.muted_foreground))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(message))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_center()
+                        .text_color(theme.muted_foreground)
+                        .child(hint),
+                )
+                .into_any_element()
         } else {
-            scrollable(
-                column(entries.iter().map(|entry| self.view_list_item(entry)))
-                    .spacing(4)
-                    .padding(Padding::ZERO.right(12)),
-            )
-            .height(Fill)
-            .into()
+            div()
+                .id("entries")
+                .flex_1()
+                .min_h_0()
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .pr_3()
+                        .children(entries.into_iter().map(|entry| self.view_list_item(session, entry, cx))),
+                )
+                .overflow_y_scrollbar()
+                .into_any_element()
         };
 
-        container(
-            column![
-                header,
-                search,
-                dim(format!("{} élément(s)", entries.len())).size(12),
-                list
-            ]
-            .spacing(12)
-            .padding(16),
-        )
-        .width(330)
-        .height(Fill)
-        .style(style::list_panel)
-        .into()
+        v_flex()
+            .w(px(330.))
+            .flex_none()
+            .h_full()
+            .p_4()
+            .gap_3()
+            .bg(theme.colors.list)
+            .child(header)
+            .child(
+                Input::new(&session.search)
+                    .cleanable(true)
+                    .prefix(sized_icon(Icon::Search, 16.).text_color(theme.muted_foreground)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{count} élément(s)")),
+            )
+            .child(list)
     }
 
-    fn view_list_item<'a>(&'a self, entry: &'a Entry) -> Element<'a, Message> {
+    fn view_list_item(&self, session: &Session, entry: &Entry, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         let subtitle = if !entry.username.is_empty() {
-            entry.username.as_str()
+            entry.username.clone()
         } else {
-            url_host(&entry.url)
+            url_host(&entry.url).to_string()
         };
+        let selected = session.selected == Some(entry.id);
+        let id = entry.id;
 
-        let mut content = row![
-            avatar(entry, 38.0),
-            column![
-                text(&entry.title)
-                    .size(14)
-                    .font(semibold())
-                    .wrapping(text::Wrapping::None),
-                dim(subtitle).size(12).wrapping(text::Wrapping::None),
-            ]
-            .spacing(2)
-            .width(Fill),
-        ]
-        .spacing(12)
-        .align_y(Center);
-
-        if entry.favorite {
-            content = content.push(icons::colored(Icon::StarFilled, 14.0, FAVORITE));
-        }
-
-        button(content)
-            .width(Fill)
-            .padding(10)
-            .style(style::list_item(self.selected == Some(entry.id)))
-            .on_press(Message::Select(entry.id))
-            .into()
+        h_flex()
+            .id(SharedString::from(format!("entry-{}", entry.id)))
+            .w_full()
+            .p_2p5()
+            .gap_3()
+            .rounded(px(10.))
+            .border_1()
+            .cursor_pointer()
+            .when(selected, |item| {
+                item.bg(theme.primary.opacity(0.18))
+                    .border_color(theme.primary.opacity(0.5))
+            })
+            .when(!selected, |item| {
+                item.border_color(transparent_black())
+                    .hover(|style| style.bg(theme.accent))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+            .child(avatar(entry, 38.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(entry.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(subtitle),
+                    ),
+            )
+            .when(entry.favorite, |item| {
+                item.child(sized_icon(Icon::StarFilled, 14.).text_color(hex(style::FAVORITE)))
+            })
     }
 
-    fn view_detail(&self) -> Element<'_, Message> {
-        if let Some(form) = &self.editor {
-            return form.view(&self.vault);
+    fn view_detail(&self, session: &Session, cx: &Context<Self>) -> AnyElement {
+        if let Some(form) = &session.editor {
+            return self.view_form(form, cx).into_any_element();
         }
-
-        match self.selected.and_then(|id| self.vault.get(id)) {
-            Some(entry) => self.view_entry(entry),
-            None => center(
-                column![
-                    container(icons::colored(Icon::Shield, 48.0, INFO)).padding(24).style(|theme: &Theme| {
-                        container::Style {
-                            background: Some(theme.palette().primary.scale_alpha(0.12).into()),
-                            border: iced::Border::default().rounded(999),
-                            ..container::Style::default()
-                        }
-                    }),
-                    text("Vos mots de passe, en sécurité").size(22).font(bold()),
-                    dim("Sélectionnez une entrée dans la liste ou créez-en une nouvelle.").size(14),
-                    button(text("Créer une entrée").size(14))
-                        .padding([10, 18])
-                        .style(style::primary)
-                        .on_press(Message::NewEntry),
-                    dim("Ctrl+N nouvelle entrée · Ctrl+F rechercher · Ctrl+L verrouiller").size(12),
-                ]
-                .spacing(14)
-                .align_x(Center),
-            )
-            .into(),
+        match session.selected.and_then(|id| session.vault.get(id)) {
+            Some(entry) => self.view_entry(session, entry, cx).into_any_element(),
+            None => {
+                let theme = cx.theme();
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_3p5()
+                    .child(
+                        div()
+                            .p_6()
+                            .rounded_full()
+                            .bg(theme.primary.opacity(0.12))
+                            .child(sized_icon(Icon::Shield, 48.).text_color(theme.primary)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(22.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Vos mots de passe, en sécurité"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Sélectionnez une entrée dans la liste ou créez-en une nouvelle."),
+                    )
+                    .child(
+                        Button::new("empty-new")
+                            .primary()
+                            .label("Créer une entrée")
+                            .on_click(cx.listener(|this, _, window, cx| this.new_entry(window, cx))),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Ctrl+N nouvelle entrée · Ctrl+F rechercher · Ctrl+L verrouiller"),
+                    )
+                    .into_any_element()
+            }
         }
     }
 
-    fn view_entry<'a>(&'a self, entry: &'a Entry) -> Element<'a, Message> {
-        let mut meta = row![].spacing(10).align_y(Center);
-        if let Some(category) = entry.category.and_then(|id| self.vault.category(id)) {
-            meta = meta.push(chip(category.name.clone(), style::category_color(category.color)));
-        }
-        if !entry.url.is_empty() {
-            meta = meta.push(dim(url_host(&entry.url)).size(13));
-        }
+    fn view_entry(&self, session: &Session, entry: &Entry, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let id = entry.id;
 
-        let header = row![
-            avatar(entry, 64.0),
-            column![text(&entry.title).size(26).font(bold()), meta].spacing(6).width(Fill),
-            tooltip(
-                button(if entry.favorite {
-                    icons::colored(Icon::StarFilled, 18.0, FAVORITE)
-                } else {
-                    icons::themed(Icon::Star, 18.0)
-                })
-                .padding(8)
-                .style(style::ghost)
-                .on_press(Message::ToggleFavorite(entry.id)),
-                tip(if entry.favorite { "Retirer des favoris" } else { "Ajouter aux favoris" }),
-                tooltip::Position::Bottom,
+        let meta = h_flex()
+            .gap_2p5()
+            .when_some(entry.category.and_then(|id| session.vault.category(id)), |meta, category| {
+                meta.child(chip(category.name.clone(), style::category_color(category.color)))
+            })
+            .when(!entry.url.is_empty(), |meta| {
+                meta.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(url_host(&entry.url).to_string()),
+                )
+            });
+
+        let header = h_flex()
+            .gap_3()
+            .child(avatar(entry, 64.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(px(26.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(entry.title.clone()),
+                    )
+                    .child(meta),
             )
-            .style(style::modal_card),
-            button(
-                row![icons::themed(Icon::Edit, 15.0), text("Modifier").size(14)]
-                    .spacing(8)
-                    .align_y(Center)
+            .child(
+                Button::new("favorite")
+                    .ghost()
+                    .icon(if entry.favorite {
+                        UiIcon::new(Icon::StarFilled).text_color(hex(style::FAVORITE))
+                    } else {
+                        UiIcon::new(Icon::Star)
+                    })
+                    .tooltip(if entry.favorite { "Retirer des favoris" } else { "Ajouter aux favoris" })
+                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_favorite(id, window, cx))),
             )
-            .padding([8, 14])
-            .style(style::secondary)
-            .on_press(Message::EditEntry(entry.id)),
+            .child(
+                Button::new("edit")
+                    .secondary()
+                    .icon(UiIcon::new(Icon::Edit))
+                    .label("Modifier")
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_entry(id, window, cx))),
+            )
             // Séparateur : éloigne l'action destructive de « Modifier ».
-            container(rule::vertical(1)).height(24).padding([0, 6]),
-            button(
-                row![icons::danger(Icon::Trash, 15.0), text("Supprimer").size(14)]
-                    .spacing(8)
-                    .align_y(Center)
-            )
-            .padding([8, 14])
-            .style(style::danger_outline)
-            .on_press(Message::AskDelete(entry.id)),
-        ]
-        .spacing(12)
-        .align_y(Center);
+            .child(div().mx_1p5().w_px().h_6().bg(theme.border))
+            .child(
+                Button::new("delete")
+                    .danger()
+                    .outline()
+                    .icon(UiIcon::new(Icon::Trash))
+                    .label("Supprimer")
+                    .on_click(cx.listener(move |this, _, window, cx| this.ask_delete(id, window, cx))),
+            );
 
-        let mut fields: Vec<Element<'a, Message>> = Vec::new();
+        let mut fields: Vec<AnyElement> = Vec::new();
         if !entry.username.is_empty() {
-            fields.push(field(
-                "Identifiant",
-                text(&entry.username).size(15).into(),
-                vec![icon_button(
-                    Icon::Copy,
-                    "Copier l'identifiant",
-                    Message::Copy("Identifiant", entry.username.clone()),
-                )],
-            ));
+            let username = entry.username.clone();
+            fields.push(
+                field(
+                    "Identifiant",
+                    div().child(entry.username.clone()),
+                    vec![
+                        copy_button("copy-username", "Copier l'identifiant")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.copy("Identifiant", username.clone(), window, cx)
+                            }))
+                            .into_any_element(),
+                    ],
+                    cx,
+                )
+                .into_any_element(),
+            );
         }
         if !entry.password.is_empty() {
-            let value: Element<'a, Message> = if self.reveal {
-                text(&entry.password).size(15).font(Font::MONOSPACE).into()
+            let shown = if session.reveal {
+                entry.password.clone()
             } else {
-                text("•".repeat(entry.password.chars().count().clamp(8, 16)))
-                    .size(15)
-                    .font(Font::MONOSPACE)
-                    .into()
+                "•".repeat(entry.password.chars().count().clamp(8, 16))
             };
-            fields.push(field(
-                "Mot de passe",
-                column![value, strength_meter(&entry.password, &[&entry.title, &entry.username])].spacing(8).into(),
-                vec![
-                    icon_button(
-                        if self.reveal { Icon::EyeOff } else { Icon::Eye },
-                        if self.reveal { "Masquer" } else { "Afficher" },
-                        Message::ToggleReveal,
-                    ),
-                    icon_button(
-                        Icon::Copy,
-                        "Copier le mot de passe",
-                        Message::Copy("Mot de passe", entry.password.clone()),
-                    ),
-                ],
-            ));
+            let password = entry.password.clone();
+            fields.push(
+                field(
+                    "Mot de passe",
+                    v_flex()
+                        .gap_2()
+                        .child(div().font_family(theme.mono_font_family.clone()).child(shown))
+                        .child(strength_meter(
+                            "entry-strength",
+                            &entry.password,
+                            &[&entry.title, &entry.username],
+                            cx,
+                        )),
+                    vec![
+                        Button::new("reveal")
+                            .ghost()
+                            .small()
+                            .icon(UiIcon::new(if session.reveal { Icon::EyeOff } else { Icon::Eye }))
+                            .tooltip(if session.reveal { "Masquer" } else { "Afficher" })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_reveal(cx)))
+                            .into_any_element(),
+                        copy_button("copy-password", "Copier le mot de passe")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.copy("Mot de passe", password.clone(), window, cx)
+                            }))
+                            .into_any_element(),
+                    ],
+                    cx,
+                )
+                .into_any_element(),
+            );
         }
         if !entry.url.is_empty() {
-            fields.push(field(
-                "Site web",
-                text(&entry.url).size(15).color(INFO).into(),
-                vec![
-                    icon_button(Icon::External, "Ouvrir dans le navigateur", Message::OpenUrl(entry.url.clone())),
-                    icon_button(Icon::Copy, "Copier l'adresse", Message::Copy("Adresse", entry.url.clone())),
-                ],
-            ));
+            let open = entry.url.clone();
+            let copy = entry.url.clone();
+            fields.push(
+                field(
+                    "Site web",
+                    div().text_color(theme.link).child(entry.url.clone()),
+                    vec![
+                        Button::new("open-url")
+                            .ghost()
+                            .small()
+                            .icon(UiIcon::new(Icon::External))
+                            .tooltip("Ouvrir dans le navigateur")
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_url(&open, window, cx)))
+                            .into_any_element(),
+                        copy_button("copy-url", "Copier l'adresse")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.copy("Adresse", copy.clone(), window, cx)
+                            }))
+                            .into_any_element(),
+                    ],
+                    cx,
+                )
+                .into_any_element(),
+            );
         }
 
-        let mut body = column![header].spacing(20);
-
+        let mut body = v_flex().gap_5().child(header);
         if !fields.is_empty() {
-            let mut card = column![];
+            let mut card = card(cx);
             for (i, field) in fields.into_iter().enumerate() {
-                if i > 0 {
-                    card = card.push(rule::horizontal(1));
-                }
-                card = card.push(field);
+                card = card.child(
+                    div()
+                        .when(i > 0, |row| row.border_t_1().border_color(theme.border))
+                        .child(field),
+                );
             }
-            body = body.push(container(card).style(style::card));
+            body = body.child(card);
         }
 
         if !entry.description.trim().is_empty() {
-            body = body.push(
-                container(
-                    column![section_label("Description"), text(&entry.description).size(14)].spacing(8),
-                )
-                .padding([16, 18])
-                .width(Fill)
-                .style(style::card),
+            body = body.child(
+                card(cx)
+                    .px(px(18.))
+                    .py_4()
+                    .gap_2()
+                    .child(section_label("Description", cx))
+                    .child(div().text_sm().child(entry.description.clone())),
             );
         }
 
         if !entry.tags.is_empty() {
-            body = body.push(
-                row(entry.tags.iter().map(|tag| chip(format!("#{tag}"), INFO)))
-                    .spacing(8)
-                    .wrap(),
+            body = body.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(entry.tags.iter().map(|tag| chip(format!("#{tag}"), theme.primary))),
             );
         }
 
@@ -1614,189 +2313,372 @@ impl Session {
                 d => format!(" · Mot de passe changé il y a {d} jours"),
             });
         }
-        body = body.push(dim(dates).size(12));
+        body = body.child(div().text_xs().text_color(theme.muted_foreground).child(dates));
 
-        scrollable(container(body.padding(32).max_width(820)).center_x(Fill))
-            .height(Fill)
-            .into()
+        div()
+            .id("entry-detail")
+            .size_full()
+            .child(div().w_full().max_w(px(820.)).mx_auto().p_8().child(body))
+            .overflow_y_scrollbar()
     }
 
-    fn view_modal<'a>(&'a self, modal: &'a Modal) -> Element<'a, Message> {
-        match modal {
-            Modal::ConfirmDelete(id) => {
-                let title = self.vault.get(*id).map(|e| e.title.as_str()).unwrap_or("");
-                column![
-                    container(icons::colored(Icon::Alert, 28.0, ERROR))
-                        .padding(14)
-                        .style(style::error_box),
-                    text(format!("Supprimer « {title} » ?")).size(20).font(bold()),
-                    dim("Cette action est définitive. L'entrée sera supprimée de votre coffre.").size(14),
-                    row![
-                        space::horizontal(),
-                        button(text("Annuler").size(14))
-                            .padding([9, 16])
-                            .style(style::secondary)
-                            .on_press(Message::CloseModal),
-                        button(text("Supprimer").size(14))
-                            .padding([9, 16])
-                            .style(style::danger)
-                            .on_press(Message::ConfirmDelete),
-                    ]
-                    .spacing(10),
-                ]
-                .spacing(14)
-                .into()
-            }
+    fn view_form(&self, form: &Form, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let password = form.password.read(cx).value();
+        let title = form.title.read(cx).value();
+        let username = form.username.read(cx).value();
+        let url = form.url.read(cx).value();
+
+        let mut password_block = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&form.password)
+                                .mask_toggle()
+                                .font_family(theme.mono_font_family.clone()),
+                        ),
+                    )
+                    .child(
+                        Button::new("generate")
+                            .primary()
+                            .icon(UiIcon::new(Icon::Zap))
+                            .label("Générer")
+                            .tooltip("Générer un mot de passe robuste")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.with_form(cx, |form, cx| form.generate(window, cx))
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2p5()
+                    .items_start()
+                    .child(div().flex_1().child(strength_meter(
+                        "form-strength",
+                        &password,
+                        &[&title, &username, &url],
+                        cx,
+                    )))
+                    .child(
+                        Button::new("toggle-generator")
+                            .ghost()
+                            .xsmall()
+                            .label(if form.show_generator {
+                                "Masquer les options ▴"
+                            } else {
+                                "Options du générateur ▾"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.with_form(cx, |form, _| form.show_generator = !form.show_generator)
+                            })),
+                    ),
+            );
+
+        if form.show_generator {
+            let options = &form.generator;
+            let option = |id: &'static str, label: &'static str, value: bool, set: fn(&mut generator::Options, bool)| {
+                Switch::new(id)
+                    .label(label)
+                    .checked(value)
+                    .on_change(cx.listener(move |this, value: &bool, window, cx| {
+                        let value = *value;
+                        this.with_form(cx, |form, cx| {
+                            set(&mut form.generator, value);
+                            form.regenerate(window, cx);
+                        })
+                    }))
+            };
+            password_block = password_block.child(
+                v_flex()
+                    .gap_3()
+                    .p_3p5()
+                    .rounded(px(10.))
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(div().w(px(80.)).text_sm().child("Longueur"))
+                            .child(div().flex_1().child(Slider::new(&form.length)))
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .text_sm()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .child(options.length.to_string()),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_5()
+                            .child(option("gen-upper", "Majuscules", options.uppercase, |o, v| o.uppercase = v))
+                            .child(option("gen-digits", "Chiffres", options.digits, |o, v| o.digits = v))
+                            .child(option("gen-symbols", "Symboles", options.symbols, |o, v| o.symbols = v)),
+                    )
+                    .child(option(
+                        "gen-ambiguous",
+                        "Éviter les caractères ambigus (l, I, O, 0, 1)",
+                        options.avoid_ambiguous,
+                        |o, v| o.avoid_ambiguous = v,
+                    )),
+            );
+        }
+
+        let card = card(cx)
+            .p(px(22.))
+            .gap_4()
+            .child(labeled("Titre *", Input::new(&form.title), cx))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_end()
+                    .child(
+                        div().flex_1().child(labeled(
+                            "Catégorie",
+                            h_flex()
+                                .gap_1p5()
+                                .child(div().flex_1().child(Select::new(&form.category_select)))
+                                .child(
+                                    Button::new("form-new-category")
+                                        .ghost()
+                                        .icon(UiIcon::new(Icon::Plus))
+                                        .tooltip("Nouvelle catégorie")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_category(None, window, cx)
+                                        })),
+                                ),
+                            cx,
+                        )),
+                    )
+                    .child(
+                        div().w(px(120.)).pb_2().child(
+                            Checkbox::new("form-favorite")
+                                .label("Favori")
+                                .checked(form.favorite)
+                                .on_change(cx.listener(|this, value: &bool, _, cx| {
+                                    let value = *value;
+                                    this.with_form(cx, |form, _| form.favorite = value)
+                                })),
+                        ),
+                    ),
+            )
+            .child(labeled("Identifiant ou e-mail", Input::new(&form.username), cx))
+            .child(labeled("Mot de passe", password_block, cx))
+            .child(labeled("Site web", Input::new(&form.url), cx))
+            .child(labeled("Tags", Input::new(&form.tags), cx))
+            .child(labeled("Description", Textarea::new(&form.description), cx));
+
+        let body = v_flex()
+            .gap(px(18.))
+            .child(
+                div()
+                    .text_size(px(26.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(if form.id.is_some() { "Modifier l'entrée" } else { "Nouvelle entrée" }),
+            )
+            .child(card)
+            .when_some(form.error.clone(), |body, error| {
+                body.child(Alert::error("form-error", error))
+            });
+
+        // Barre d'actions fixe : toujours visible, quelle que soit la hauteur de la fenêtre.
+        let actions = h_flex()
+            .w_full()
+            .max_w(px(820.))
+            .mx_auto()
+            .px_8()
+            .py(px(14.))
+            .gap_2p5()
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Ctrl+S pour enregistrer · Échap pour annuler"),
+            )
+            .child(
+                Button::new("form-cancel")
+                    .secondary()
+                    .label("Annuler")
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+            )
+            .child(
+                Button::new("form-save")
+                    .primary()
+                    .icon(UiIcon::new(Icon::Check))
+                    .label("Enregistrer")
+                    .on_click(cx.listener(|this, _, window, cx| this.save_entry(window, cx))),
+            );
+
+        v_flex()
+            .size_full()
+            .child(
+                div()
+                    .id("form-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().w_full().max_w(px(820.)).mx_auto().p_8().child(body))
+                    .overflow_y_scrollbar(),
+            )
+            .child(div().w_full().h_px().bg(theme.border))
+            .child(actions)
+    }
+
+    fn render_modal(&mut self, id: u64, dialog: Dialog, _window: &mut Window, cx: &mut Context<Self>) -> Dialog {
+        let Some(state) = self.session().and_then(|s| s.modal.as_ref()).filter(|m| m.id == id) else {
+            return dialog;
+        };
+        let busy = state.modal.busy();
+        let dialog = dialog
+            .w(px(460.))
+            .close_button(false)
+            .overlay_closable(!busy)
+            .keyboard(!busy)
+            .on_close(cx.listener(move |this, _: &ClickEvent, _, cx| this.modal_dismissed(id, cx)));
+
+        let theme = cx.theme();
+        let heading = |icon: Icon, label: &'static str| {
+            h_flex()
+                .gap_2p5()
+                .child(sized_icon(icon, 22.).text_color(theme.primary))
+                .child(label)
+        };
+        let cancel = Button::new("modal-cancel")
+            .secondary()
+            .label("Annuler")
+            .disabled(busy)
+            .on_click(cx.listener(|this, _, window, cx| this.close_modal(window, cx)));
+        let submit = |label: &'static str, enabled: bool| {
+            Button::new("modal-submit")
+                .primary()
+                .label(label)
+                .loading(busy)
+                .disabled(!enabled)
+                .on_click(cx.listener(|this, _, window, cx| this.submit_modal(window, cx)))
+        };
+        let footer = |buttons: Vec<AnyElement>| h_flex().w_full().gap_2p5().justify_end().children(buttons);
+        let error_alert = |error: &Option<SharedString>| {
+            error.clone().map(|error| Alert::error("modal-error", error))
+        };
+
+        match &state.modal {
             Modal::Import {
                 file_name,
                 password,
-                busy,
                 error,
                 ..
-            } => column![
-                row![icons::colored(Icon::Download, 24.0, INFO), text("Importer un coffre").size(20).font(bold())]
-                    .spacing(10)
-                    .align_y(Center),
-                dim(format!("Fichier : {file_name}")).size(13),
-                dim("Les entrées seront fusionnées avec votre coffre. En cas de doublon, la version la plus récente est conservée.")
-                    .size(13),
-                labeled(
-                    "Mot de passe de ce fichier",
-                    text_input("Mot de passe", password)
-                        .id(MODAL_INPUT_ID)
-                        .secure(true)
-                        .on_input(Message::ImportPassword)
-                        .on_submit(Message::ImportSubmit)
-                        .padding(11)
-                        .style(style::input)
-                        .into()
-                ),
-                error_message(error.as_deref()),
-                modal_buttons(
-                    if *busy { "Déchiffrement…" } else { "Importer" },
-                    (!*busy && !password.is_empty()).then_some(Message::ImportSubmit),
-                ),
-            ]
-            .spacing(14)
-            .into(),
+            } => {
+                let ready = !busy && !password.read(cx).value().is_empty();
+                dialog
+                    .title(heading(Icon::Download, "Importer un coffre"))
+                    .child(
+                        v_flex()
+                            .gap_3p5()
+                            .child(muted_text(format!("Fichier : {file_name}"), cx))
+                            .child(muted_text(
+                                "Les entrées seront fusionnées avec votre coffre. En cas de doublon, la version la plus récente est conservée.",
+                                cx,
+                            ))
+                            .child(labeled("Mot de passe de ce fichier", Input::new(password).mask_toggle(), cx))
+                            .children(error_alert(error)),
+                    )
+                    .footer(footer(vec![
+                        cancel.into_any_element(),
+                        submit(if busy { "Déchiffrement…" } else { "Importer" }, ready).into_any_element(),
+                    ]))
+            }
             Modal::ChangeMaster {
                 current,
                 new,
                 confirm,
-                busy,
                 error,
+                ..
             } => {
-                let input = |placeholder: &'static str, value: &'a String, field: MasterField| {
-                    text_input(placeholder, value)
-                        .secure(true)
-                        .on_input(move |v| Message::ChangeMasterField(field, v))
-                        .on_submit(Message::ChangeMasterSubmit)
-                        .padding(11)
-                        .style(style::input)
-                };
-                column![
-                    row![icons::colored(Icon::Key, 24.0, INFO), text("Mot de passe maître").size(20).font(bold())]
-                        .spacing(10)
-                        .align_y(Center),
-                    labeled(
-                        "Mot de passe actuel",
-                        input("Mot de passe actuel", current, MasterField::Current)
-                            .id(MODAL_INPUT_ID)
-                            .into()
-                    ),
-                    labeled(
-                        "Nouveau mot de passe",
-                        column![
-                            input("Nouveau mot de passe", new, MasterField::New),
-                            strength_meter(new, &[])
-                        ]
-                        .spacing(8)
-                        .into()
-                    ),
-                    labeled(
-                        "Confirmation",
-                        input("Confirmez le nouveau mot de passe", confirm, MasterField::Confirm).into()
-                    ),
-                    error_message(error.as_deref()),
-                    modal_buttons(
-                        if *busy { "Chiffrement…" } else { "Changer le mot de passe" },
-                        (!*busy).then_some(Message::ChangeMasterSubmit),
-                    ),
-                ]
-                .spacing(14)
-                .into()
+                let new_value = new.read(cx).value();
+                dialog
+                    .title(heading(Icon::Key, "Mot de passe maître"))
+                    .child(
+                        v_flex()
+                            .gap_3p5()
+                            .child(labeled("Mot de passe actuel", Input::new(current).mask_toggle(), cx))
+                            .child(labeled(
+                                "Nouveau mot de passe",
+                                v_flex()
+                                    .gap_2()
+                                    .child(Input::new(new).mask_toggle())
+                                    .child(strength_meter("master-strength", &new_value, &[], cx)),
+                                cx,
+                            ))
+                            .child(labeled("Confirmation", Input::new(confirm).mask_toggle(), cx))
+                            .children(error_alert(error)),
+                    )
+                    .footer(footer(vec![
+                        cancel.into_any_element(),
+                        submit(if busy { "Chiffrement…" } else { "Changer le mot de passe" }, !busy)
+                            .into_any_element(),
+                    ]))
             }
             Modal::Export {
                 separate,
                 password,
                 confirm,
-                busy,
                 error,
+                ..
             } => {
-                let mut body = column![
-                    row![icons::colored(Icon::Upload, 24.0, INFO), text("Exporter le coffre").size(20).font(bold())]
-                        .spacing(10)
-                        .align_y(Center),
-                    dim("Le fichier exporté est chiffré. Il peut être importé dans Coffre ou ouvert par double-clic.")
-                        .size(13),
-                    toggler(*separate)
-                        .label("Protéger l'export avec un autre mot de passe")
-                        .on_toggle_maybe((!*busy).then_some(Message::ExportSeparate))
-                        .size(20)
-                        .text_size(14),
-                ]
-                .spacing(14);
-
-                if *separate {
-                    let input = |placeholder: &'static str, value: &'a String, on_input: fn(String) -> Message| {
-                        text_input(placeholder, value)
-                            .secure(true)
-                            .on_input(on_input)
-                            .on_submit(Message::ExportSubmit)
-                            .padding(11)
-                            .style(style::input)
-                    };
-                    body = body
-                        .push(labeled(
-                            "Mot de passe de l'export",
-                            column![
-                                input("Mot de passe", password, Message::ExportPassword).id(MODAL_INPUT_ID),
-                                strength_meter(password, &[]),
-                            ]
-                            .spacing(8)
-                            .into(),
-                        ))
-                        .push(labeled(
-                            "Confirmation",
-                            input("Confirmez le mot de passe", confirm, Message::ExportConfirm).into(),
-                        ))
-                        .push(
-                            container(
-                                row![
-                                    icons::colored(Icon::Alert, 16.0, FAVORITE),
-                                    text("Notez-le : il sera demandé pour importer ou ouvrir ce fichier.").size(13)
-                                ]
-                                .spacing(10)
-                                .align_y(Center),
-                            )
-                            .padding(10)
-                            .width(Fill)
-                            .style(style::warning_box),
-                        );
-                } else {
-                    body = body.push(dim("L'export utilisera votre mot de passe maître actuel.").size(13));
-                }
-
-                body.push(error_message(error.as_deref()))
-                    .push(modal_buttons(
-                        match (*busy, *separate) {
-                            (false, _) => "Choisir l'emplacement…",
-                            (true, true) => "Chiffrement…",
-                            (true, false) => "Export…",
-                        },
-                        (!*busy).then_some(Message::ExportSubmit),
+                let separate = *separate;
+                let mut body = v_flex()
+                    .gap_3p5()
+                    .child(muted_text(
+                        "Le fichier exporté est chiffré. Il peut être importé dans Coffre ou ouvert par double-clic.",
+                        cx,
                     ))
-                    .into()
+                    .child(
+                        Switch::new("export-separate")
+                            .label("Protéger l'export avec un autre mot de passe")
+                            .checked(separate)
+                            .disabled(busy)
+                            .on_change(cx.listener(|this, value: &bool, window, cx| {
+                                this.export_separate(*value, window, cx)
+                            })),
+                    );
+                if separate {
+                    let value = password.read(cx).value();
+                    body = body
+                        .child(labeled(
+                            "Mot de passe de l'export",
+                            v_flex()
+                                .gap_2()
+                                .child(Input::new(password).mask_toggle())
+                                .child(strength_meter("export-strength", &value, &[], cx)),
+                            cx,
+                        ))
+                        .child(labeled("Confirmation", Input::new(confirm).mask_toggle(), cx))
+                        .child(Alert::warning(
+                            "export-warning",
+                            "Notez-le : il sera demandé pour importer ou ouvrir ce fichier.",
+                        ));
+                } else {
+                    body = body.child(muted_text("L'export utilisera votre mot de passe maître actuel.", cx));
+                }
+                dialog
+                    .title(heading(Icon::Upload, "Exporter le coffre"))
+                    .child(body.children(error_alert(error)))
+                    .footer(footer(vec![
+                        cancel.into_any_element(),
+                        submit(
+                            match (busy, separate) {
+                                (false, _) => "Choisir l'emplacement…",
+                                (true, true) => "Chiffrement…",
+                                (true, false) => "Export…",
+                            },
+                            !busy,
+                        )
+                        .into_any_element(),
+                    ]))
             }
             Modal::Category {
                 id,
@@ -1805,747 +2687,246 @@ impl Session {
                 confirm_delete,
                 error,
             } => {
-                let swatches = row(style::CATEGORY_COLORS.iter().enumerate().map(|(i, c)| {
-                    button(Space::new().width(26).height(26))
-                        .padding(0)
-                        .style(style::swatch(*c, i as u8 == *color))
-                        .on_press(Message::CategoryColor(i as u8))
-                        .into()
-                }))
-                .spacing(8)
-                .wrap();
+                let swatches = h_flex().flex_wrap().gap_2().children(
+                    style::CATEGORY_COLORS.iter().enumerate().map(|(i, value)| {
+                        let selected = i as u8 == *color;
+                        div()
+                            .id(("swatch", i))
+                            .size(px(26.))
+                            .rounded_full()
+                            .bg(hex(*value))
+                            .cursor_pointer()
+                            .border_2()
+                            .border_color(if selected { theme.foreground } else { transparent_black() })
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_category_color(i as u8, cx)))
+                    }),
+                );
+                let preview = name.read(cx).value().trim().to_string();
+                let preview = if preview.is_empty() { "Aperçu".to_string() } else { preview };
 
-                let preview_name = if name.trim().is_empty() {
-                    "Aperçu".to_string()
-                } else {
-                    name.trim().to_string()
-                };
-
-                let mut content = column![
-                    row![
-                        icons::colored(Icon::Tag, 24.0, INFO),
-                        text(if id.is_some() { "Modifier la catégorie" } else { "Nouvelle catégorie" })
-                            .size(20)
-                            .font(bold())
-                    ]
-                    .spacing(10)
-                    .align_y(Center),
-                    labeled(
-                        "Nom",
-                        text_input("ex. Administratif, Santé, Maison…", name)
-                            .id(MODAL_INPUT_ID)
-                            .on_input(Message::CategoryName)
-                            .on_submit(Message::SaveCategory)
-                            .padding(11)
-                            .style(style::input)
-                            .into()
-                    ),
-                    labeled("Couleur", swatches.into()),
-                    row![dim("Aperçu :").size(12), chip(preview_name, style::category_color(*color))]
-                        .spacing(10)
-                        .align_y(Center),
-                    error_message(error.as_deref()),
-                ]
-                .spacing(14);
+                let mut body = v_flex()
+                    .gap_3p5()
+                    .child(labeled("Nom", Input::new(name), cx))
+                    .child(labeled("Couleur", swatches, cx))
+                    .child(
+                        h_flex()
+                            .gap_2p5()
+                            .child(muted_text("Aperçu :", cx))
+                            .child(chip(preview, style::category_color(*color))),
+                    )
+                    .children(error_alert(error));
 
                 if let (Some(id), true) = (id, *confirm_delete) {
-                    let count = self.vault.entries.iter().filter(|e| e.category == Some(*id)).count();
+                    let count = self
+                        .session()
+                        .map_or(0, |s| s.vault.entries.iter().filter(|e| e.category == Some(*id)).count());
                     let warning = match count {
                         0 => "Cette catégorie est vide. Confirmez la suppression.".to_string(),
-                        1 => "1 entrée n'aura plus de catégorie (elle n'est pas supprimée). Confirmez la suppression.".to_string(),
-                        n => format!("{n} entrées n'auront plus de catégorie (elles ne sont pas supprimées). Confirmez la suppression."),
-                    };
-                    content = content.push(
-                        container(
-                            row![icons::colored(Icon::Alert, 16.0, FAVORITE), text(warning).size(13)]
-                                .spacing(10)
-                                .align_y(Center),
-                        )
-                        .padding(10)
-                        .width(Fill)
-                        .style(style::warning_box),
-                    );
-                }
-
-                let mut buttons = row![].spacing(10).align_y(Center);
-                if id.is_some() {
-                    buttons = buttons.push(
-                        button(
-                            row![
-                                icons::colored(Icon::Trash, 14.0, Color::WHITE),
-                                text(if *confirm_delete { "Confirmer" } else { "Supprimer" }).size(14)
-                            ]
-                            .spacing(6)
-                            .align_y(Center),
-                        )
-                        .padding([9, 14])
-                        .style(style::danger)
-                        .on_press(Message::DeleteCategory),
-                    );
-                }
-                buttons = buttons.push(space::horizontal()).push(
-                    button(text("Annuler").size(14))
-                        .padding([9, 16])
-                        .style(style::secondary)
-                        .on_press(Message::CloseModal),
-                ).push(
-                    button(text(if id.is_some() { "Enregistrer" } else { "Créer" }).size(14))
-                        .padding([9, 16])
-                        .style(style::primary)
-                        .on_press(Message::SaveCategory),
-                );
-
-                content.push(buttons).into()
-            }
-        }
-    }
-}
-
-impl Form {
-    fn new(category: Option<Uuid>) -> Self {
-        Self {
-            id: None,
-            title: String::new(),
-            username: String::new(),
-            password: String::new(),
-            url: String::new(),
-            tags: String::new(),
-            category,
-            favorite: false,
-            description: text_editor::Content::new(),
-            show_password: false,
-            generator: generator::Options::default(),
-            show_generator: false,
-            error: None,
-        }
-    }
-
-    fn from_entry(entry: &Entry) -> Self {
-        Self {
-            id: Some(entry.id),
-            title: entry.title.clone(),
-            username: entry.username.clone(),
-            password: entry.password.clone(),
-            url: entry.url.clone(),
-            tags: entry.tags.join(", "),
-            category: entry.category,
-            favorite: entry.favorite,
-            description: text_editor::Content::with_text(&entry.description),
-            show_password: false,
-            generator: generator::Options::default(),
-            show_generator: false,
-            error: None,
-        }
-    }
-
-    fn to_entry(&self, previous: Option<&Entry>) -> Entry {
-        let now = Utc::now();
-        let mut tags: Vec<String> = Vec::new();
-        for tag in self.tags.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-            if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
-                tags.push(tag.to_string());
-            }
-        }
-        let password_changed = previous.is_none_or(|p| p.password != self.password);
-        let mut description = self.description.text();
-        description.truncate(description.trim_end().len());
-
-        Entry {
-            id: self.id.unwrap_or_else(Uuid::new_v4),
-            title: self.title.trim().to_string(),
-            username: self.username.trim().to_string(),
-            password: self.password.clone(),
-            url: self.url.trim().to_string(),
-            description,
-            tags,
-            category: self.category,
-            legacy_category: None,
-            favorite: self.favorite,
-            created_at: previous.map_or(now, |p| p.created_at),
-            updated_at: now,
-            password_changed_at: if password_changed && !self.password.is_empty() {
-                Some(now)
-            } else {
-                previous.and_then(|p| p.password_changed_at)
-            },
-        }
-    }
-
-    fn update(&mut self, message: FormMessage) {
-        self.error = None;
-        match message {
-            FormMessage::Title(v) => self.title = v,
-            FormMessage::Username(v) => self.username = v,
-            FormMessage::Password(v) => {
-                self.password.zeroize();
-                self.password = v;
-            }
-            FormMessage::Url(v) => self.url = v,
-            FormMessage::Tags(v) => self.tags = v,
-            FormMessage::Category(choice) => self.category = choice.id,
-            FormMessage::Favorite(f) => self.favorite = f,
-            FormMessage::Description(action) => self.description.perform(action),
-            FormMessage::ToggleShow => self.show_password = !self.show_password,
-            FormMessage::ToggleGenerator => self.show_generator = !self.show_generator,
-            FormMessage::Generate => {
-                self.password.zeroize();
-                self.password = generator::generate(&self.generator);
-                self.show_password = true;
-            }
-            FormMessage::Length(length) => {
-                self.generator.length = length;
-                self.regenerate();
-            }
-            FormMessage::Uppercase(v) => {
-                self.generator.uppercase = v;
-                self.regenerate();
-            }
-            FormMessage::Digits(v) => {
-                self.generator.digits = v;
-                self.regenerate();
-            }
-            FormMessage::Symbols(v) => {
-                self.generator.symbols = v;
-                self.regenerate();
-            }
-            FormMessage::Ambiguous(v) => {
-                self.generator.avoid_ambiguous = v;
-                self.regenerate();
-            }
-        }
-    }
-
-    /// Quand le panneau du générateur est ouvert, chaque réglage produit un nouveau mot de passe.
-    fn regenerate(&mut self) {
-        if self.show_generator {
-            self.password.zeroize();
-            self.password = generator::generate(&self.generator);
-        }
-    }
-
-    fn view<'a>(&'a self, vault: &'a Vault) -> Element<'a, Message> {
-        let input = |placeholder: &'static str, value: &String, on_input: fn(String) -> FormMessage| {
-            text_input(placeholder, value)
-                .on_input(move |v| Message::Form(on_input(v)))
-                .on_submit(Message::SaveEntry)
-                .padding(11)
-                .size(14)
-                .style(style::input)
-        };
-
-        let password_row = row![
-            input("Mot de passe", &self.password, FormMessage::Password)
-                .secure(!self.show_password)
-                .font(Font::MONOSPACE),
-            icon_button(
-                if self.show_password { Icon::EyeOff } else { Icon::Eye },
-                if self.show_password { "Masquer" } else { "Afficher" },
-                Message::Form(FormMessage::ToggleShow),
-            ),
-            tooltip(
-                button(
-                    row![icons::colored(Icon::Zap, 14.0, Color::WHITE), text("Générer").size(14)]
-                        .spacing(6)
-                        .align_y(Center)
-                )
-                .padding([10, 14])
-                .style(style::primary)
-                .on_press(Message::Form(FormMessage::Generate)),
-                tip("Générer un mot de passe robuste"),
-                tooltip::Position::Top,
-            )
-            .style(style::modal_card),
-        ]
-        .spacing(8)
-        .align_y(Center);
-
-        let mut password_block = column![
-            password_row,
-            row![
-                container(strength_meter(&self.password, &[&self.title, &self.username, &self.url])).width(Fill),
-                button(
-                    dim(if self.show_generator { "Masquer les options ▴" } else { "Options du générateur ▾" })
-                        .size(12)
-                )
-                .padding([2, 6])
-                .style(style::ghost)
-                .on_press(Message::Form(FormMessage::ToggleGenerator)),
-            ]
-            .spacing(10)
-            .align_y(Center),
-        ]
-        .spacing(8);
-
-        if self.show_generator {
-            let options = &self.generator;
-            let option = |label: &'static str, value: bool, on_toggle: fn(bool) -> FormMessage| {
-                toggler(value)
-                    .label(label)
-                    .text_size(13)
-                    .on_toggle(move |v| Message::Form(on_toggle(v)))
-            };
-            password_block = password_block.push(
-                container(
-                    column![
-                        row![
-                            text("Longueur").size(13).width(80),
-                            slider(8..=64, options.length, |v| Message::Form(FormMessage::Length(v))),
-                            text(options.length.to_string()).size(13).font(Font::MONOSPACE).width(28),
-                        ]
-                        .spacing(12)
-                        .align_y(Center),
-                        row![
-                            option("Majuscules", options.uppercase, FormMessage::Uppercase),
-                            option("Chiffres", options.digits, FormMessage::Digits),
-                            option("Symboles", options.symbols, FormMessage::Symbols),
-                        ]
-                        .spacing(20),
-                        option(
-                            "Éviter les caractères ambigus (l, I, O, 0, 1)",
-                            options.avoid_ambiguous,
-                            FormMessage::Ambiguous
+                        1 => "1 entrée n'aura plus de catégorie (elle n'est pas supprimée). Confirmez la suppression."
+                            .to_string(),
+                        n => format!(
+                            "{n} entrées n'auront plus de catégorie (elles ne sont pas supprimées). Confirmez la suppression."
                         ),
-                    ]
-                    .spacing(12),
-                )
-                .padding(14)
-                .style(style::list_panel),
-            );
+                    };
+                    body = body.child(Alert::warning("category-warning", warning));
+                }
+
+                let mut buttons: Vec<AnyElement> = Vec::new();
+                if id.is_some() {
+                    buttons.push(
+                        Button::new("category-delete")
+                            .danger()
+                            .icon(UiIcon::new(Icon::Trash))
+                            .label(if *confirm_delete { "Confirmer" } else { "Supprimer" })
+                            .on_click(cx.listener(|this, _, window, cx| this.delete_category(window, cx)))
+                            .into_any_element(),
+                    );
+                }
+                buttons.push(div().flex_1().into_any_element());
+                buttons.push(cancel.into_any_element());
+                buttons.push(submit(if id.is_some() { "Enregistrer" } else { "Créer" }, true).into_any_element());
+
+                dialog
+                    .title(heading(
+                        Icon::Tag,
+                        if id.is_some() { "Modifier la catégorie" } else { "Nouvelle catégorie" },
+                    ))
+                    .child(body)
+                    .footer(footer(buttons))
+            }
         }
+    }
+}
 
-        let none = CategoryChoice {
-            id: None,
-            name: "Aucune".into(),
-        };
-        let choices: Vec<CategoryChoice> = std::iter::once(none.clone())
-            .chain(vault.sorted_categories().into_iter().map(|c| CategoryChoice {
-                id: Some(c.id),
-                name: c.name.clone(),
-            }))
-            .collect();
-        let selected = choices
-            .iter()
-            .find(|c| c.id == self.category)
-            .cloned()
-            .unwrap_or(none);
+// --- Composants ------------------------------------------------------------------
 
-        let card = column![
-            labeled("Titre *", input("ex. GitHub, Banque, Netflix…", &self.title, FormMessage::Title).id(TITLE_ID).into()),
-            row![
-                labeled(
-                    "Catégorie",
-                    row![
-                        pick_list(choices, Some(selected), |c| Message::Form(FormMessage::Category(c)))
-                            .padding(10)
-                            .width(Fill)
-                            .style(style::select),
-                        icon_button(Icon::Plus, "Nouvelle catégorie", Message::NewCategory),
-                    ]
-                    .spacing(6)
-                    .align_y(Center)
-                    .into()
-                ),
-                container(
-                    checkbox(self.favorite)
-                        .label("Favori")
-                        .on_toggle(|v| Message::Form(FormMessage::Favorite(v)))
-                )
-                .padding(Padding::ZERO.top(24))
-                .width(120),
-            ]
-            .spacing(16),
-            labeled("Identifiant ou e-mail", input("nom@exemple.fr", &self.username, FormMessage::Username).into()),
-            labeled("Mot de passe", password_block.into()),
-            labeled("Site web", input("https://exemple.fr", &self.url, FormMessage::Url).into()),
-            labeled("Tags", input("perso, important… (séparés par des virgules)", &self.tags, FormMessage::Tags).into()),
-            labeled(
-                "Description",
-                text_editor(&self.description)
-                    .placeholder("Notes, questions secrètes, codes de récupération…")
-                    .on_action(|action| Message::Form(FormMessage::Description(action)))
-                    .height(DESCRIPTION_LINES * DESCRIPTION_SIZE * 1.3 + 2.0 * DESCRIPTION_PADDING)
-                    .padding(DESCRIPTION_PADDING)
-                    .size(DESCRIPTION_SIZE)
-                    .style(style::editor)
-                    .into()
-            ),
-        ]
-        .spacing(16);
+fn sized_icon(icon: Icon, size: f32) -> UiIcon {
+    UiIcon::new(icon).size(px(size))
+}
 
-        let body = column![
-            text(if self.id.is_some() { "Modifier l'entrée" } else { "Nouvelle entrée" })
-                .size(26)
-                .font(bold()),
-            container(card).padding(22).style(style::card),
-            error_message(self.error.as_deref()),
-        ]
-        .spacing(18)
-        .padding(32)
-        .max_width(820);
+fn muted_text(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
 
-        // Barre d'actions fixe : toujours visible, quelle que soit la hauteur de la fenêtre.
-        let actions = container(
-            row![
-                dim("Ctrl+S pour enregistrer · Échap pour annuler").size(12),
-                space::horizontal(),
-                button(text("Annuler").size(14))
-                    .padding([9, 16])
-                    .style(style::secondary)
-                    .on_press(Message::CancelEdit),
-                button(
-                    row![icons::colored(Icon::Check, 15.0, Color::WHITE), text("Enregistrer").size(14)]
-                        .spacing(6)
-                        .align_y(Center)
-                )
-                .padding([9, 16])
-                .style(style::primary)
-                .on_press(Message::SaveEntry),
-            ]
-            .spacing(10)
-            .align_y(Center),
+fn section_label(label: &str, cx: &App) -> Div {
+    div()
+        .px_2p5()
+        .pb_1()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(label.to_uppercase())
+}
+
+fn labeled(label: &'static str, content: impl IntoElement, cx: &App) -> Div {
+    v_flex()
+        .w_full()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child(label),
         )
-        .padding([14, 32])
-        .max_width(820);
-        let actions = container(actions).center_x(Fill);
-
-        column![
-            scrollable(container(body).center_x(Fill)).height(Fill),
-            rule::horizontal(1),
-            actions,
-        ]
-        .into()
-    }
+        .child(content)
 }
 
-// --- Écran de verrouillage ---------------------------------------------------
-
-fn view_unlock(unlock: &Unlock, creating: bool, file: Option<String>) -> Element<'_, Message> {
-    let logo = container(icons::colored(
-        if creating { Icon::Shield } else { Icon::Lock },
-        34.0,
-        Color::WHITE,
-    ))
-    .padding(18)
-    .style(|theme: &Theme| container::Style {
-        background: Some(theme.palette().primary.into()),
-        border: iced::Border::default().rounded(999),
-        ..container::Style::default()
-    });
-
-    let password = row![
-        text_input("Mot de passe maître", &unlock.password)
-            .id(PASSWORD_ID)
-            .secure(!unlock.show)
-            .on_input(Message::PasswordChanged)
-            .on_submit(Message::Submit)
-            .padding(12)
-            .size(16)
-            .style(style::input),
-        icon_button(
-            if unlock.show { Icon::EyeOff } else { Icon::Eye },
-            if unlock.show { "Masquer" } else { "Afficher" },
-            Message::ToggleShowPassword,
-        ),
-    ]
-    .spacing(8)
-    .align_y(Center);
-
-    let mut form = column![password].spacing(12);
-    if creating {
-        form = form.push(
-            text_input("Confirmez le mot de passe", &unlock.confirm)
-                .secure(!unlock.show)
-                .on_input(Message::ConfirmChanged)
-                .on_submit(Message::Submit)
-                .padding(12)
-                .size(16)
-                .style(style::input),
-        );
-        form = form.push(strength_meter(&unlock.password, &[]));
-        form = form.push(
-            container(
-                row![
-                    icons::colored(Icon::Alert, 16.0, color!(0xf5b544)),
-                    text("Ce mot de passe ne peut pas être récupéré : ne l'oubliez pas !").size(13)
-                ]
-                .spacing(10)
-                .align_y(Center),
-            )
-            .padding(10)
-            .width(Fill)
-            .style(style::warning_box),
-        );
-    }
-    form = form.push(error_message(unlock.error.as_deref()));
-
-    let label = match (creating, unlock.busy) {
-        (true, false) => "Créer mon coffre",
-        (true, true) => "Création…",
-        (false, false) => "Déverrouiller",
-        (false, true) => "Déverrouillage…",
-    };
-    form = form.push(
-        button(text(label).size(15).font(semibold()).center().width(Fill))
-            .width(Fill)
-            .padding(12)
-            .style(style::primary)
-            .on_press_maybe((!unlock.busy).then_some(Message::Submit)),
-    );
-    if creating {
-        form = form.push(
-            container(
-                button(dim("Restaurer une sauvegarde existante…").size(13))
-                    .style(style::ghost)
-                    .on_press(Message::Restore),
-            )
-            .center_x(Fill),
-        );
-    }
-
-    let card = container(
-        column![
-            logo,
-            text(if creating { "Bienvenue dans Coffre" } else { "Coffre verrouillé" })
-                .size(26)
-                .font(bold()),
-            dim(if creating {
-                "Choisissez un mot de passe maître pour protéger vos identifiants."
-            } else {
-                "Saisissez votre mot de passe maître pour continuer."
-            })
-            .size(14)
-            .center(),
-        ]
-        .push(file.map(|name| {
-            container(
-                row![icons::colored(Icon::Key, 14.0, INFO), text(name).size(13).font(semibold())]
-                    .spacing(8)
-                    .align_y(Center),
-            )
-            .padding([4, 12])
-            .style(style::chip(INFO))
-        }))
-        .push(form)
-        .spacing(16)
-        .align_x(Center),
-    )
-    .padding(36)
-    .width(440)
-    .style(style::card);
-
-    center(card).into()
+fn card(cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .bg(theme.colors.list)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(14.))
+        .shadow_md()
 }
 
-// --- Composants --------------------------------------------------------------
-
-fn bold() -> Font {
-    Font {
-        weight: font::Weight::Bold,
-        ..Font::DEFAULT
-    }
+fn copy_button(id: &'static str, tooltip: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(UiIcon::new(Icon::Copy))
+        .tooltip(tooltip)
 }
 
-fn semibold() -> Font {
-    Font {
-        weight: font::Weight::Semibold,
-        ..Font::DEFAULT
-    }
+fn field(label: &'static str, value: impl IntoElement, actions: Vec<AnyElement>, cx: &App) -> Div {
+    h_flex()
+        .gap_3()
+        .px(px(18.))
+        .py(px(14.))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label))
+                .child(value),
+        )
+        .child(h_flex().gap_0p5().children(actions))
 }
 
-fn dim<'a>(content: impl text::IntoFragment<'a>) -> Text<'a> {
-    text(content).style(|theme: &Theme| text::Style {
-        color: Some(style::muted(theme)),
-    })
-}
-
-fn section_label<'a>(label: &'a str) -> Element<'a, Message> {
-    container(dim(label.to_uppercase()).size(11).font(semibold()))
-        .padding(Padding::ZERO.left(10).bottom(4))
-        .into()
-}
-
-fn tip<'a>(label: &'a str) -> Element<'a, Message> {
-    container(text(label).size(12)).padding([4, 8]).into()
-}
-
-fn icon_button<'a>(icon: Icon, label: &'a str, message: Message) -> Element<'a, Message> {
-    tooltip(
-        button(icons::themed(icon, 16.0))
-            .padding(9)
-            .style(style::ghost)
-            .on_press(message),
-        tip(label),
-        tooltip::Position::Top,
-    )
-    .style(style::modal_card)
-    .into()
-}
-
-fn labeled<'a>(label: &'a str, content: Element<'a, Message>) -> Element<'a, Message> {
-    column![dim(label).size(12).font(semibold()), content]
-        .spacing(6)
-        .width(Fill)
-        .into()
-}
-
-fn field<'a>(
-    label: &'a str,
-    value: Element<'a, Message>,
-    actions: Vec<Element<'a, Message>>,
-) -> Element<'a, Message> {
-    row![
-        column![dim(label).size(12), value].spacing(6).width(Fill),
-        row(actions).spacing(2)
-    ]
-    .spacing(12)
-    .align_y(Center)
-    .padding([14, 18])
-    .into()
-}
-
-fn avatar<'a>(entry: &Entry, size: f32) -> Element<'a, Message> {
+fn avatar(entry: &Entry, size: f32) -> Div {
     let initial = entry
         .title
         .chars()
         .find(|c| c.is_alphanumeric())
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".into());
-    container(text(initial).size(size * 0.42).font(bold()))
-        .center(size)
-        .style(style::avatar(style::avatar_color(&entry.title)))
-        .into()
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px(size * 0.26))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(style::avatar_color(&entry.title))
+        .text_color(hex(0xffffff))
+        .text_size(px(size * 0.42))
+        .font_weight(FontWeight::BOLD)
+        .child(initial)
 }
 
-fn chip<'a>(label: String, color: Color) -> Element<'a, Message> {
-    container(text(label).size(12).font(semibold()))
-        .padding([3, 10])
-        .style(style::chip(color))
-        .into()
+fn chip(label: impl Into<SharedString>, color: Hsla) -> Div {
+    div()
+        .px_2p5()
+        .py_0p5()
+        .rounded_full()
+        .bg(color.opacity(0.16))
+        .text_color(color)
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.into())
 }
 
-fn dot<'a>(color: Color) -> Element<'a, Message> {
-    container(Space::new())
-        .width(10)
-        .height(10)
-        .style(move |_: &Theme| container::Style {
-            background: Some(color.into()),
-            border: iced::Border::default().rounded(999),
-            ..container::Style::default()
-        })
-        .center(16)
-        .into()
+fn dot(color: Hsla) -> Div {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(px(10.)).rounded_full().bg(color))
 }
 
-fn strength_color(strength: Strength) -> Color {
-    match strength {
-        Strength::VeryWeak => color!(0xf2545b),
-        Strength::Weak => color!(0xfb923c),
-        Strength::Medium => color!(0xf5b544),
-        Strength::Strong => color!(0x3dd68c),
-        Strength::Excellent => color!(0x2dd4bf),
-    }
+fn strength_color(strength: Strength) -> Hsla {
+    hex(match strength {
+        Strength::VeryWeak => 0xf2545b,
+        Strength::Weak => 0xfb923c,
+        Strength::Medium => 0xf5b544,
+        Strength::Strong => 0x3dd68c,
+        Strength::Excellent => 0x2dd4bf,
+    })
 }
 
-fn strength_meter<'a>(password: &str, user_inputs: &[&str]) -> Element<'a, Message> {
+fn strength_meter(id: &'static str, password: &str, user_inputs: &[&str], cx: &App) -> AnyElement {
     if password.is_empty() {
-        return Space::new().height(6).into();
+        return div().h(px(6.)).into_any_element();
     }
+    let theme = cx.theme();
     let estimate = generator::strength(password, user_inputs);
     let color = strength_color(estimate.level);
-    let mut meter = column![
-        row![
-            progress_bar(0.0..=1.0, estimate.level.ratio())
-                .girth(6)
-                .style(style::strength_bar(color)),
-            text(estimate.level.label()).size(12).color(color).width(80),
-        ]
-        .spacing(10)
-        .align_y(Center),
-        dim(format!("Temps estimé pour le casser : {}", estimate.crack_time)).size(12),
-    ]
-    .spacing(4);
-    if let Some(warning) = estimate.warning {
-        meter = meter.push(
-            row![icons::colored(Icon::Alert, 12.0, color), text(warning).size(12).color(color)]
-                .spacing(6)
-                .align_y(Center),
-        );
-    }
-    meter.into()
-}
-
-/// Ouvre un lien dans le navigateur par défaut, sans passer par un shell.
-fn open_browser(url: &str) -> std::io::Result<()> {
-    #[cfg(windows)]
-    let mut command = {
-        let mut command = std::process::Command::new("rundll32");
-        command.arg("url.dll,FileProtocolHandler");
-        command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = std::process::Command::new("open");
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let mut command = std::process::Command::new("xdg-open");
-    command.arg(url).spawn().map(|_| ())
-}
-
-fn error_message<'a>(error: Option<&str>) -> Element<'a, Message> {
-    match error {
-        Some(error) => container(
-            row![icons::colored(Icon::Alert, 16.0, ERROR), text(error.to_string()).size(13)]
-                .spacing(10)
-                .align_y(Center),
+    v_flex()
+        .id(id)
+        .gap_1()
+        .child(
+            h_flex()
+                .gap_2p5()
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(theme.muted)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(estimate.level.ratio()))
+                                .rounded_full()
+                                .bg(color),
+                        ),
+                )
+                .child(div().w(px(80.)).text_xs().text_color(color).child(estimate.level.label())),
         )
-        .padding(10)
-        .width(Fill)
-        .style(style::error_box)
-        .into(),
-        None => Space::new().into(),
-    }
-}
-
-fn modal_buttons<'a>(label: &'a str, on_submit: Option<Message>) -> Element<'a, Message> {
-    row![
-        space::horizontal(),
-        button(text("Annuler").size(14))
-            .padding([9, 16])
-            .style(style::secondary)
-            .on_press(Message::CloseModal),
-        button(text(label).size(14))
-            .padding([9, 16])
-            .style(style::primary)
-            .on_press_maybe(on_submit),
-    ]
-    .spacing(10)
-    .into()
-}
-
-fn with_modal<'a>(
-    base: impl Into<Element<'a, Message>>,
-    content: Element<'a, Message>,
-) -> Element<'a, Message> {
-    stack![
-        base.into(),
-        opaque(
-            mouse_area(
-                center(opaque(
-                    container(content).width(460).padding(28).style(style::modal_card)
-                ))
-                .style(style::backdrop)
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("Temps estimé pour le casser : {}", estimate.crack_time)),
+        )
+        .when_some(estimate.warning, |meter, warning| {
+            meter.child(
+                h_flex()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(color)
+                    .child(sized_icon(Icon::Alert, 12.).text_color(color))
+                    .child(warning),
             )
-            .on_press(Message::CloseModal)
-        )
-    ]
-    .into()
-}
-
-fn view_toast(toast: &Toast) -> Element<'_, Message> {
-    container(
-        row![icons::colored(toast.icon, 18.0, toast.color), text(&toast.message).size(14)]
-            .spacing(10)
-            .align_y(Center),
-    )
-    .padding([12, 18])
-    .style(style::toast(toast.color))
-    .into()
+        })
+        .into_any_element()
 }

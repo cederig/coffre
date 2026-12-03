@@ -1,7 +1,13 @@
 //! Icônes vectorielles (tracés inspirés de Feather Icons, licence MIT).
+//!
+//! Elles sont servies à GPUI comme des fichiers `coffre/<nom>.svg` ; les autres chemins
+//! (icônes internes des composants) viennent des ressources de GPUI Kit.
 
-use iced::widget::svg;
-use iced::{Color, Element};
+use gpui_kit::{AssetSource, Result, SharedString};
+use gpui_kit::component::IconNamed;
+use std::borrow::Cow;
+
+const PREFIX: &str = "coffre/";
 
 #[derive(Debug, Clone, Copy)]
 pub enum Icon {
@@ -31,6 +37,60 @@ pub enum Icon {
 }
 
 impl Icon {
+    const ALL: [Icon; 23] = [
+        Icon::Lock,
+        Icon::Unlock,
+        Icon::Shield,
+        Icon::Copy,
+        Icon::Eye,
+        Icon::EyeOff,
+        Icon::Plus,
+        Icon::Trash,
+        Icon::Edit,
+        Icon::Search,
+        Icon::Star,
+        Icon::StarFilled,
+        Icon::External,
+        Icon::Download,
+        Icon::Upload,
+        Icon::Sun,
+        Icon::Moon,
+        Icon::Key,
+        Icon::Check,
+        Icon::Zap,
+        Icon::Grid,
+        Icon::Tag,
+        Icon::Alert,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Icon::Lock => "lock",
+            Icon::Unlock => "unlock",
+            Icon::Shield => "shield",
+            Icon::Copy => "copy",
+            Icon::Eye => "eye",
+            Icon::EyeOff => "eye-off",
+            Icon::Plus => "plus",
+            Icon::Trash => "trash",
+            Icon::Edit => "edit",
+            Icon::Search => "search",
+            Icon::Star => "star",
+            Icon::StarFilled => "star-filled",
+            Icon::External => "external",
+            Icon::Download => "download",
+            Icon::Upload => "upload",
+            Icon::Sun => "sun",
+            Icon::Moon => "moon",
+            Icon::Key => "key",
+            Icon::Check => "check",
+            Icon::Zap => "zap",
+            Icon::Grid => "grid",
+            Icon::Tag => "tag",
+            Icon::Alert => "alert",
+        }
+    }
+
     fn body(self) -> &'static str {
         match self {
             Icon::Lock => r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#,
@@ -59,42 +119,35 @@ impl Icon {
         }
     }
 
-    fn handle(self) -> svg::Handle {
-        let source = format!(
+    fn svg(self) -> String {
+        format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
             self.body()
-        );
-        svg::Handle::from_memory(source.into_bytes())
+        )
     }
 }
 
-/// Icône teintée avec une couleur fixe.
-pub fn colored<'a, Message: 'a>(icon: Icon, size: f32, color: Color) -> Element<'a, Message> {
-    svg(icon.handle())
-        .width(size)
-        .height(size)
-        .style(move |_, _| svg::Style { color: Some(color) })
-        .into()
+impl IconNamed for Icon {
+    fn path(self) -> SharedString {
+        format!("{PREFIX}{}.svg", self.name()).into()
+    }
 }
 
-/// Icône prenant la couleur du texte du thème.
-pub fn themed<'a, Message: 'a>(icon: Icon, size: f32) -> Element<'a, Message> {
-    svg(icon.handle())
-        .width(size)
-        .height(size)
-        .style(|theme: &iced::Theme, _| svg::Style {
-            color: Some(theme.palette().text),
-        })
-        .into()
-}
+/// Ressources de l'application : icônes de Coffre, puis celles de GPUI Kit.
+pub struct Assets;
 
-/// Icône prenant la couleur « danger » du thème.
-pub fn danger<'a, Message: 'a>(icon: Icon, size: f32) -> Element<'a, Message> {
-    svg(icon.handle())
-        .width(size)
-        .height(size)
-        .style(|theme: &iced::Theme, _| svg::Style {
-            color: Some(theme.palette().danger),
-        })
-        .into()
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(name) = path.strip_prefix(PREFIX).and_then(|p| p.strip_suffix(".svg")) {
+            return Ok(Icon::ALL
+                .iter()
+                .find(|icon| icon.name() == name)
+                .map(|icon| Cow::Owned(icon.svg().into_bytes())));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
 }
