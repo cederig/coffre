@@ -41,10 +41,17 @@ fn main() {
                 // Barre de titre dessinée par l'application (GNOME/Wayland n'en fournit pas).
                 ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            // L'ouverture est asynchrone (gpui-kit 0.13) : en cas d'échec, on quitte avec un message.
+            let ouverture = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| app::CoffreApp::new(settings, window, cx))
+            });
+            cx.spawn(async move |_| {
+                if let Err(err) = ouverture.await {
+                    eprintln!("Coffre : ouverture de la fenêtre impossible : {err:#}");
+                    std::process::exit(1);
+                }
             })
-            .expect("ouverture de la fenêtre");
+            .detach();
 
             // Fermer la fenêtre quitte l'application.
             cx.on_window_closed(|cx, _| {

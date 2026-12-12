@@ -12,7 +12,7 @@ argon2 = "0.5"
 chacha20poly1305 = "0.10"
 chrono = { version = "0.4.45", features = ["serde"] }
 directories = "6.0.0"
-gpui-kit = "0.12"
+gpui-kit = "0.13"
 rand = "0.8"
 rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }
