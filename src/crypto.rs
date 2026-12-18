@@ -198,6 +198,22 @@ mod tests {
         );
     }
 
+    /// Coffre créé avec argon2 0.5 et chacha20poly1305 0.10 (décembre 2026) : il doit
+    /// toujours s'ouvrir, quelles que soient les versions des bibliothèques de chiffrement.
+    #[test]
+    fn opens_reference_vault() {
+        let data = include_bytes!("testdata/reference-v1.coffre");
+        let (_, plain) = open("référence-coffre-2026", data).unwrap();
+        assert_eq!(
+            String::from_utf8(plain).unwrap(),
+            r#"{"titre":"Coffre de référence","entrées":["é","€","🔑"]}"#
+        );
+        assert_eq!(
+            open("mauvais mot de passe", data).unwrap_err(),
+            CryptoError::WrongPassword
+        );
+    }
+
     #[test]
     fn tampered_header_is_rejected() {
         let key = MasterKey::create("pw").unwrap();
@@ -206,3 +222,4 @@ mod tests {
         assert!(open("pw", &sealed).is_err());
     }
 }
+
