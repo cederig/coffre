@@ -112,10 +112,10 @@ impl MasterKey {
         out.extend_from_slice(&self.params.salt);
         out.extend_from_slice(&nonce);
 
-        let cipher = XChaCha20Poly1305::new(Key::from_slice(&self.key));
+        let cipher = XChaCha20Poly1305::new(as_array::<Key>(&self.key));
         let ciphertext = cipher
             .encrypt(
-                XNonce::from_slice(&nonce),
+                as_array::<XNonce>(&nonce),
                 Payload {
                     msg: plaintext,
                     aad: &out,
@@ -126,6 +126,15 @@ impl MasterKey {
         out.extend_from_slice(&ciphertext);
         out
     }
+}
+
+/// Vue d'une tranche d'octets comme clé ou nonce, sans copie (la clé n'est pas dupliquée en mémoire).
+/// Les tailles sont fixées par le format : une erreur ici serait un bug.
+fn as_array<'a, T>(bytes: &'a [u8]) -> &'a T
+where
+    &'a T: TryFrom<&'a [u8]>,
+{
+    bytes.try_into().ok().expect("taille de clé ou de nonce invalide")
 }
 
 /// Vérifie rapidement que des données ressemblent à un fichier de coffre.
@@ -162,10 +171,10 @@ pub fn open(password: &str, data: &[u8]) -> Result<(MasterKey, Vec<u8>), CryptoE
     let (header, ciphertext) = data.split_at(HEADER_LEN);
     let nonce = &header[HEADER_LEN - NONCE_LEN..];
 
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(&key.key));
+    let cipher = XChaCha20Poly1305::new(as_array::<Key>(&key.key));
     let plaintext = cipher
         .decrypt(
-            XNonce::from_slice(nonce),
+            as_array::<XNonce>(nonce),
             Payload {
                 msg: ciphertext,
                 aad: header,
