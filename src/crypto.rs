@@ -15,8 +15,9 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const MAGIC: &[u8; 8] = b"COFFRE\0\x01";
@@ -72,7 +73,7 @@ impl MasterKey {
     /// Dérive une nouvelle clé avec un sel aléatoire (création ou changement de mot de passe).
     pub fn create(password: &str) -> Result<Self, CryptoError> {
         let mut salt = [0u8; SALT_LEN];
-        OsRng.fill_bytes(&mut salt);
+        UnwrapErr(SysRng).fill_bytes(&mut salt);
 
         Self::derive(
             password,
@@ -101,7 +102,7 @@ impl MasterKey {
     /// Chiffre `plaintext` et renvoie le contenu complet du fichier.
     pub fn seal(&self, plaintext: &[u8]) -> Vec<u8> {
         let mut nonce = [0u8; NONCE_LEN];
-        OsRng.fill_bytes(&mut nonce);
+        UnwrapErr(SysRng).fill_bytes(&mut nonce);
 
         let mut out = Vec::with_capacity(HEADER_LEN + plaintext.len() + 16);
         out.extend_from_slice(MAGIC);

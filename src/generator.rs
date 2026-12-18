@@ -1,7 +1,8 @@
 //! Générateur de mots de passe et estimation de leur robustesse.
 
-use rand::Rng;
-use rand::rngs::OsRng;
+use rand::RngExt;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use rand::seq::SliceRandom;
 
 const LOWER: &str = "abcdefghijkmnopqrstuvwxyz";
@@ -57,14 +58,15 @@ pub fn generate(options: &Options) -> String {
     let classes: Vec<Vec<char>> = classes.iter().map(|c| c.chars().collect()).collect();
     let all: Vec<char> = classes.iter().flatten().copied().collect();
     let length = (options.length as usize).max(classes.len());
-    let mut rng = OsRng;
+    // Aléa du système (sûr pour un usage cryptographique) ; s'arrête si le système n'en fournit pas.
+    let mut rng = UnwrapErr(SysRng);
 
     let mut chars: Vec<char> = classes
         .iter()
-        .map(|class| class[rng.gen_range(0..class.len())])
+        .map(|class| class[rng.random_range(0..class.len())])
         .collect();
     while chars.len() < length {
-        chars.push(all[rng.gen_range(0..all.len())]);
+        chars.push(all[rng.random_range(0..all.len())]);
     }
     chars.shuffle(&mut rng);
     chars.into_iter().collect()
