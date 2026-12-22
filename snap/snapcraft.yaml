@@ -1,17 +1,23 @@
 name: coffre
 title: Coffre
-summary: Gestionnaire de mots de passe chiffré, simple et agréable
+summary: Simple and pleasant encrypted password manager
 description: |
-  Coffre garde vos identifiants dans un fichier chiffré (Argon2id + XChaCha20-Poly1305).
+  Coffre keeps your logins in an encrypted file (Argon2id + XChaCha20-Poly1305). Available in English, French, German and Spanish.
 
-  - Entrées avec titre, identifiant, mot de passe, URL, description, tags et catégorie
-  - Catégories personnalisables, favoris et recherche instantanée
-  - Générateur de mots de passe et jauge de robustesse réaliste (zxcvbn)
-  - Export et import de fichiers .coffre, avec un mot de passe d'export optionnel
-  - Presse-papiers effacé après 30 secondes, verrouillage automatique
-  - Thèmes sombre et clair
+  - Entries with title, username, password, URL, description, tags and category
+  - Custom categories, favorites and instant search
+  - Password generator and realistic strength meter (zxcvbn)
+  - Export and import of .coffre files, with an optional export password
+  - Clipboard cleared after 30 seconds, automatic locking
+  - Dark and light themes
 
-  Le coffre est stocké dans ~/snap/coffre/common/data/main.coffre.
+  The vault is stored in ~/snap/coffre/common/data/main.coffre.
+
+  Français : Coffre garde vos identifiants dans un fichier chiffré : catégories, favoris, générateur de mots de passe, export et import, verrouillage automatique.
+
+  Deutsch: Coffre bewahrt Ihre Zugangsdaten in einer verschlüsselten Datei auf: Kategorien, Favoriten, Passwortgenerator, Export und Import, automatische Sperre.
+
+  Español: Coffre guarda tus credenciales en un archivo cifrado: categorías, favoritos, generador de contraseñas, exportación e importación, bloqueo automático.
 icon: assets/app.coffre.Coffre.svg
 # La version est lue dans Cargo.toml (voir override-pull).
 adopt-info: coffre

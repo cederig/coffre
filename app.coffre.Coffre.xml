@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-coffre">
-    <comment>Coffre chiffré</comment>
+    <comment>Encrypted vault</comment>
+    <comment xml:lang="de">Verschlüsselter Tresor</comment>
+    <comment xml:lang="es">Caja fuerte cifrada</comment>
+    <comment xml:lang="fr">Coffre chiffré</comment>
     <icon name="app.coffre.Coffre"/>
     <glob pattern="*.coffre"/>
     <magic priority="60">

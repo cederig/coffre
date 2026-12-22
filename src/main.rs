@@ -4,6 +4,8 @@
 // Les macros de GPUI (actions) génèrent des chemins `gpui::…`.
 extern crate gpui_kit as gpui;
 
+#[macro_use]
+mod i18n;
 mod app;
 mod crypto;
 mod generator;
@@ -21,12 +23,16 @@ const APP_ID: &str = "app.coffre.Coffre";
 const DEFAULT_SIZE: (f32, f32) = (1200.0, 900.0);
 const MIN_SIZE: (f32, f32) = (980.0, 620.0);
 
+// Un fichier par langue dans `locales/` ; l'anglais remplace un texte absent.
+rust_i18n::i18n!("locales", fallback = "en");
+
 fn main() {
     gpui_kit::application()
         .with_assets(icons::Assets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             let settings = vault::Settings::load();
+            i18n::apply(settings.language.as_deref());
             style::init(settings.dark, cx);
             app::init(cx);
 
@@ -47,7 +53,7 @@ fn main() {
             });
             cx.spawn(async move |_| {
                 if let Err(err) = ouverture.await {
-                    eprintln!("Coffre : ouverture de la fenêtre impossible : {err:#}");
+                    eprintln!("{}", tr!("error.window", error = format!("{err:#}")));
                     std::process::exit(1);
                 }
             })

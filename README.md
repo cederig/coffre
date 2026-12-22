@@ -1,115 +1,122 @@
 # Coffre
 
-Gestionnaire de mots de passe pour Linux et Windows, écrit en Rust avec [GPUI](https://www.gpui.rs) (le moteur d'interface de Zed) et les composants de [GPUI Kit](https://gpui-kit.com).
+**English** · [Français](README.fr.md)
 
-## Fonctionnalités
+A password manager for Linux and Windows, written in Rust with [GPUI](https://www.gpui.rs) (the UI engine behind Zed) and the [GPUI Kit](https://gpui-kit.com) components. "Coffre" is French for "safe".
 
-- **Chiffrement solide** : Argon2id (64 MiB, 3 passes) pour dériver la clé, XChaCha20-Poly1305 pour chiffrer, en-tête authentifié
-- **Plusieurs coffres** : ouverture ou création de n'importe quel fichier `.coffre`. Le dernier ouvert est rouvert au lancement et son chemin est affiché dans la barre de titre
-- **Entrées complètes** : titre, identifiant, mot de passe, URL, description, tags, catégorie et favori, plus les dates de création, de modification et de changement du mot de passe
-- **Recherche instantanée** et filtres par favoris et par catégorie ; création, modification et suppression des entrées (avec confirmation)
-- **Catégories personnalisables** : création (bouton « + » du menu ou du formulaire), renommage et changement de couleur (crayon au survol), suppression sans perte d'entrées
-- **Générateur de mots de passe** : longueur, majuscules, chiffres, symboles, caractères ambigus
-- **Jauge de robustesse réaliste** ([zxcvbn](https://crates.io/crates/zxcvbn)) : elle détecte les mots courants, motifs clavier, suites, dates et substitutions prévisibles, ainsi que les mots repris du titre ou de l'identifiant. Elle affiche le temps estimé pour casser le mot de passe et la faiblesse détectée
-- **Presse-papiers effacé automatiquement** 30 s après une copie
-- **Export et import** : export chiffré dans un fichier `.coffre`, avec le mot de passe maître ou un mot de passe différent ; import avec fusion (la version la plus récente gagne)
-- **Changement du mot de passe maître**
-- **Verrouillage automatique** après 5 minutes d'inactivité
-- **Thèmes sombre et clair**
-- **Ouverture par double-clic** d'un fichier `.coffre` (ou `coffre chemin/vers/fichier.coffre`)
+## Features
 
-## Raccourcis
+- **Strong encryption**: Argon2id (64 MiB, 3 passes) to derive the key, XChaCha20-Poly1305 to encrypt, authenticated header
+- **Multiple vaults**: open or create any `.coffre` file. The last one opened is reopened at startup, and its path is shown in the title bar
+- **Complete entries**: title, username, password, URL, description, tags, category and favorite, plus the dates of creation, modification and last password change
+- **Instant search**, with filters by favorites and category; create, edit and delete entries (with confirmation)
+- **Custom categories**: create them ("+" button in the menu or the form), rename and recolor them (pencil on hover), delete them without losing entries
+- **Password generator**: length, uppercase, digits, symbols, ambiguous characters
+- **Realistic strength meter** ([zxcvbn](https://crates.io/crates/zxcvbn)): it detects common words, keyboard patterns, sequences, dates and predictable substitutions, as well as words taken from the title or username. It shows the estimated time to crack the password and the weakness found
+- **Clipboard cleared automatically** 30 s after a copy
+- **Export and import**: encrypted export to a `.coffre` file, with the master password or a different one; import merges entries (the most recent version wins)
+- **Master password change**
+- **Automatic locking** after 5 minutes of inactivity
+- **Dark and light themes**
+- **Four languages**: English, French, German and Spanish. Coffre follows the system language; you can choose another one in the menu or on the unlock screen
+- **Double-click to open** a `.coffre` file (or `coffre path/to/file.coffre`)
 
-| Raccourci | Action |
+## Shortcuts
+
+| Shortcut | Action |
 |---|---|
-| `Ctrl+N` | Nouvelle entrée |
-| `Ctrl+F` | Rechercher |
-| `Ctrl+S` | Enregistrer l'entrée |
-| `Ctrl+L` | Verrouiller |
-| `Échap` | Annuler / fermer |
+| `Ctrl+N` | New entry |
+| `Ctrl+F` | Search |
+| `Ctrl+S` | Save the entry |
+| `Ctrl+L` | Lock |
+| `Esc` | Cancel / close |
 
 ## Installation
 
-Les versions compilées sont sur la page [Releases](https://github.com/cederig/coffre/releases) du dépôt.
+Prebuilt versions are on the repository's [Releases](https://github.com/cederig/coffre/releases) page.
 
-### Debian, Ubuntu et dérivées
+### Debian, Ubuntu and derivatives
 
-Téléchargez `coffre_<version>-1_amd64.deb`, puis :
+Download `coffre_<version>-1_amd64.deb`, then:
 
 ```sh
 sudo apt install ./coffre_<version>-1_amd64.deb
 ```
 
-Le paquet installe le binaire `/usr/bin/coffre`, l'entrée de menu, l'icône et le type MIME : les fichiers `.coffre` s'ouvrent par double-clic. Il fonctionne sur Ubuntu 22.04 et Debian 12, ainsi que sur les versions plus récentes. Pour le désinstaller : `sudo apt remove coffre`. Vos coffres ne sont pas supprimés.
+The package installs the `/usr/bin/coffre` binary, the menu entry, the icon and the MIME type, so `.coffre` files open with a double-click. It works on Ubuntu 22.04 and Debian 12, and on later versions. To uninstall it: `sudo apt remove coffre`. Your vaults are not deleted.
 
 ### Snap
 
-Depuis le Snap Store :
+From the Snap Store:
 
 ```sh
 sudo snap install coffre
 ```
 
-Ou depuis le fichier `coffre_<version>_amd64.snap` d'une release (non signé par le Store, d'où `--dangerous`) :
+Or from the `coffre_<version>_amd64.snap` file of a release (not signed by the Store, hence `--dangerous`):
 
 ```sh
 sudo snap install --dangerous ./coffre_<version>_amd64.snap
 ```
 
-Le snap est confiné : il n'accède à vos fichiers qu'à travers le sélecteur de fichiers (ouverture, création, import et export). Le chemin affiché dans la barre de titre est alors celui que le système attribue au fichier (`/run/user/…/doc/…`). Les fichiers `.coffre` ne s'ouvrent pas par double-clic, car un snap ne peut pas déclarer de type MIME.
+The snap is confined: it only reaches your files through the file picker (open, create, import and export). The path in the title bar is then the one the system assigns to the file (`/run/user/…/doc/…`). `.coffre` files do not open with a double-click, because a snap cannot declare a MIME type.
 
 ### Windows
 
-Téléchargez `coffre-<version>-windows-x64.zip`, décompressez-le et lancez `coffre.exe`. Aucune installation n'est nécessaire.
+Download `coffre-<version>-windows-x64.zip`, extract it and run `coffre.exe`. No installation is needed.
 
-L'exécutable n'est pas signé : au premier lancement, Windows SmartScreen peut afficher « Windows a protégé votre ordinateur ». Cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Pour ouvrir un fichier `.coffre` par double-clic, utilisez **Ouvrir avec…** et choisissez `coffre.exe`.
+The executable is not signed: on first launch, Windows SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**. To open a `.coffre` file with a double-click, use **Open with…** and choose `coffre.exe`.
 
-### Depuis les sources (Linux)
+### From source (Linux)
 
-Il faut Rust 1.92 ou plus récent (version minimale déclarée dans `Cargo.toml`) : vérifiez avec `rustc --version` et mettez à jour avec `rustup update stable`. Il faut aussi les bibliothèques de développement utilisées par GPUI. Sous Debian/Ubuntu :
+You need Rust 1.92 or later (the minimum version declared in `Cargo.toml`): check with `rustc --version` and update with `rustup update stable`. You also need the development libraries used by GPUI. On Debian/Ubuntu:
 
 ```sh
 sudo apt install libfontconfig-dev libfreetype-dev libwayland-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev
 ```
 
-Puis :
+Then:
 
 ```sh
 ./install.sh
 ```
 
-Le script compile en mode release, puis installe pour l'utilisateur courant :
+The script builds in release mode, then installs for the current user:
 
-- le binaire dans `~/.local/bin` ;
-- l'icône dans `~/.local/share/icons` ;
-- l'entrée de menu `app.coffre.Coffre.desktop`. Ce nom de fichier doit correspondre à l'identifiant de la fenêtre pour que GNOME affiche la bonne icône dans la barre des tâches ;
-- le type MIME `application/x-coffre` (`app.coffre.Coffre.xml`), pour que les fichiers `.coffre` aient l'icône de l'application et s'ouvrent avec Coffre.
+- the binary in `~/.local/bin`;
+- the icon in `~/.local/share/icons`;
+- the menu entry `app.coffre.Coffre.desktop`. This file name must match the window identifier for GNOME to show the right icon in the dock;
+- the MIME type `application/x-coffre` (`app.coffre.Coffre.xml`), so that `.coffre` files have the application's icon and open with Coffre.
 
-Pour désinstaller :
+To uninstall:
 
 ```sh
 ./uninstall.sh
 ```
 
-Le script retire le binaire, l'icône, l'entrée de menu et le type MIME. Le coffre et les préférences sont conservés ; supprimez vous-même `~/.local/share/coffre/` et `~/.config/coffre/` si vous n'en avez plus besoin.
+The script removes the binary, the icon, the menu entry and the MIME type. The vault and preferences are kept; delete `~/.local/share/coffre/` and `~/.config/coffre/` yourself if you no longer need them.
 
-Pour construire le paquet `.deb` en local : `cargo install cargo-deb`, puis `cargo deb`. Le paquet est créé dans `target/debian/`. Il dépend de la version de la glibc de la machine qui l'a compilé.
+To build the `.deb` package locally: `cargo install cargo-deb`, then `cargo deb`. The package is created in `target/debian/`. It depends on the glibc version of the machine that built it.
 
-## Fichiers
+## Files
 
-| | Coffre par défaut | Préférences |
+| | Default vault | Preferences |
 |---|---|---|
-| Linux (`.deb`, sources) | `~/.local/share/coffre/main.coffre` | `~/.config/coffre/settings.json` |
+| Linux (`.deb`, source) | `~/.local/share/coffre/main.coffre` | `~/.config/coffre/settings.json` |
 | Snap | `~/snap/coffre/common/data/main.coffre` | `~/snap/coffre/common/config/settings.json` |
 | Windows | `%APPDATA%\Coffre\data\main.coffre` | `%APPDATA%\Coffre\config\settings.json` |
 
-Dans le snap, le coffre est placé dans `common`, un dossier partagé par toutes les révisions : un `snap revert` ne ramène donc pas une ancienne version du coffre.
+In the snap, the vault is stored in `common`, a folder shared by all revisions: a `snap revert` therefore does not bring back an older version of the vault.
 
-Le coffre a le même format que les exports. Il est écrit de façon atomique ; sous Linux, ses permissions sont `0600`. Les préférences contiennent le thème, le délai de verrouillage, la taille de la fenêtre et le dernier coffre ouvert.
+The vault has the same format as exports. It is written atomically; on Linux, its permissions are `0600`. The preferences hold the theme, the language, the locking delay, the window size and the last vault opened.
 
-Le mot de passe maître ne peut pas être récupéré. Pensez à exporter régulièrement une sauvegarde.
+The master password cannot be recovered. Remember to export a backup regularly.
 
-## Licence
+## Translations
 
-Coffre est distribué sous licence MIT (voir [LICENSE](LICENSE)).
+The texts are in `locales/`, one file per language. To add a language, translate `locales/en.json` into a new file and declare it in `src/i18n.rs` (`LANGUAGES`, and `FILES` in the tests). The tests check that no text is missing.
+
+## License
+
+Coffre is distributed under the MIT license (see [LICENSE](LICENSE)).

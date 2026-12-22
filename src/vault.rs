@@ -2,6 +2,7 @@
 
 use crate::crypto::{self, CryptoError, MasterKey};
 use chrono::{DateTime, Utc};
+use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -21,24 +22,24 @@ pub struct Category {
     pub color: u8,
 }
 
-/// Catégories proposées à la création d'un coffre. L'ordre correspond à `LegacyCategory`.
+/// Catégories proposées à la création d'un coffre (clé de traduction, couleur). L'ordre correspond à `LegacyCategory`.
 const DEFAULT_CATEGORIES: [(&str, u8); 8] = [
-    ("Sites web", 4),
-    ("E-mail", 6),
-    ("Banque", 1),
-    ("Réseaux sociaux", 5),
-    ("Travail", 0),
-    ("Jeux", 3),
-    ("Wi-Fi", 7),
-    ("Autre", 8),
+    ("default_category.web", 4),
+    ("default_category.email", 6),
+    ("default_category.bank", 1),
+    ("default_category.social", 5),
+    ("default_category.work", 0),
+    ("default_category.games", 3),
+    ("default_category.wifi", 7),
+    ("default_category.other", 8),
 ];
 
-fn default_categories() -> Vec<Category> {
+fn default_categories(language: &str) -> Vec<Category> {
     DEFAULT_CATEGORIES
         .iter()
-        .map(|(name, color)| Category {
+        .map(|(key, color)| Category {
             id: Uuid::new_v4(),
-            name: name.to_string(),
+            name: t!(*key, locale = language).into_owned(),
             color: *color,
         })
         .collect()
@@ -115,7 +116,7 @@ impl Vault {
     pub fn new() -> Self {
         Self {
             version: VAULT_VERSION,
-            categories: default_categories(),
+            categories: default_categories(&rust_i18n::locale()),
             entries: Vec::new(),
         }
     }
@@ -126,7 +127,8 @@ impl Vault {
             return;
         }
         if self.categories.is_empty() {
-            self.categories = default_categories();
+            // Les catégories du format v1 n'existaient qu'en français : leurs noms sont conservés.
+            self.categories = default_categories("fr");
         }
         for entry in &mut self.entries {
             if let Some(legacy) = entry.legacy_category.take() {
@@ -150,19 +152,17 @@ impl Vault {
     /// Vérifie qu'un nom de catégorie est valide et libre (en ignorant `except`).
     pub fn validate_category_name(&self, name: &str, except: Option<Uuid>) -> Result<(), String> {
         if name.is_empty() {
-            return Err("Donnez un nom à la catégorie".into());
+            return Err(tr!("error.category_name").to_string());
         }
         if name.chars().count() > MAX_CATEGORY_NAME {
-            return Err(format!(
-                "Le nom ne doit pas dépasser {MAX_CATEGORY_NAME} caractères"
-            ));
+            return Err(tr!("error.category_length", max = MAX_CATEGORY_NAME).to_string());
         }
         let taken = self
             .categories
             .iter()
             .any(|c| Some(c.id) != except && c.name.to_lowercase() == name.to_lowercase());
         if taken {
-            return Err("Une catégorie porte déjà ce nom".into());
+            return Err(tr!("error.category_taken").to_string());
         }
         Ok(())
     }
@@ -334,6 +334,8 @@ pub fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
 pub struct Settings {
     pub dark: bool,
     pub auto_lock_minutes: u32,
+    /// Langue choisie (`fr`, `en`…) ; `None` suit celle du système.
+    pub language: Option<String>,
     /// Taille de la fenêtre au dernier lancement (largeur, hauteur).
     pub window: Option<(f32, f32)>,
     /// Dernier coffre ouvert, rouvert au lancement suivant.
@@ -345,6 +347,7 @@ impl Default for Settings {
         Self {
             dark: true,
             auto_lock_minutes: 5,
+            language: None,
             window: None,
             last_file: None,
         }
@@ -436,9 +439,9 @@ mod tests {
     #[test]
     fn category_names_are_unique_ignoring_case() {
         let vault = Vault::new();
-        let banque = vault.categories.iter().find(|c| c.name == "Banque").unwrap();
-        assert!(vault.validate_category_name("banque", None).is_err());
-        assert!(vault.validate_category_name("Banque", Some(banque.id)).is_ok());
+        let banque = &vault.categories[2];
+        assert!(vault.validate_category_name(&banque.name.to_uppercase(), None).is_err());
+        assert!(vault.validate_category_name(&banque.name, Some(banque.id)).is_ok());
         assert!(vault.validate_category_name("", None).is_err());
         assert!(vault.validate_category_name("Santé", None).is_ok());
     }
@@ -447,7 +450,7 @@ mod tests {
     fn merge_matches_categories_by_name() {
         let mut local = Vault::new();
         let mut imported = Vault::new();
-        let imported_banque = imported.categories.iter().find(|c| c.name == "Banque").unwrap().id;
+        let imported_banque = imported.categories[2].id;
         let custom = Category {
             id: Uuid::new_v4(),
             name: "Santé".into(),
@@ -460,7 +463,7 @@ mod tests {
         let (added, _) = local.merge(imported);
 
         assert_eq!(added, 2);
-        let local_banque = local.categories.iter().find(|c| c.name == "Banque").unwrap().id;
+        let local_banque = local.categories[2].id;
         assert_eq!(local.entries[0].category, Some(local_banque));
         assert_eq!(local.entries[1].category, Some(custom.id));
         assert_eq!(local.categories.len(), DEFAULT_CATEGORIES.len() + 1);

@@ -2,6 +2,7 @@
 
 use crate::crypto::{self, MasterKey};
 use crate::generator::{self, Strength};
+use crate::i18n;
 use crate::icons::Icon;
 use crate::style::{self, hex};
 use crate::vault::{self, Category, Entry, Settings, Vault};
@@ -17,6 +18,7 @@ use gpui_kit::component::{
     h_flex,
     input::{self, Input, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
+    menu::{DropdownMenu as _, PopupMenuItem},
     notification::Notification,
     scroll::ScrollableElement as _,
     searchable_list::SearchableListItem,
@@ -231,6 +233,10 @@ fn clear_input(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     input.update(cx, |state, cx| state.set_value("", window, cx));
 }
 
+fn set_placeholder(input: &Entity<InputState>, text: SharedString, window: &mut Window, cx: &mut App) {
+    input.update(cx, |state, cx| state.set_placeholder(text, window, cx));
+}
+
 fn focus_input(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     input.update(cx, |state, cx| state.focus(window, cx));
 }
@@ -312,8 +318,8 @@ impl CoffreApp {
                 .background_executor()
                 .spawn(async {
                     let handle = rfd::AsyncFileDialog::new()
-                        .set_title("Ouvrir un coffre")
-                        .add_filter("Coffre chiffré", &["coffre"])
+                        .set_title(tr!("file.open_title"))
+                        .add_filter(tr!("file.filter"), &["coffre"])
                         .pick_file()
                         .await?;
                     let data = handle.read().await;
@@ -325,7 +331,7 @@ impl CoffreApp {
                     if crypto::looks_like_vault(&data) {
                         this.switch_file(path, window, cx);
                     } else {
-                        toast(window, cx, Level::Error, "Ce fichier n'est pas un coffre valide");
+                        toast(window, cx, Level::Error, tr!("error.invalid_file"));
                     }
                 })
                 .ok();
@@ -341,8 +347,8 @@ impl CoffreApp {
                 .background_executor()
                 .spawn(async {
                     rfd::AsyncFileDialog::new()
-                        .set_title("Nouveau coffre")
-                        .add_filter("Coffre chiffré", &["coffre"])
+                        .set_title(tr!("file.new_title"))
+                        .add_filter(tr!("file.filter"), &["coffre"])
                         .set_file_name("coffre.coffre")
                         .save_file()
                         .await
@@ -355,7 +361,7 @@ impl CoffreApp {
                     let existed = path.exists();
                     this.switch_file(path, window, cx);
                     if existed {
-                        toast(window, cx, Level::Info, "Ce coffre existe déjà : saisissez son mot de passe");
+                        toast(window, cx, Level::Info, tr!("file.exists"));
                     }
                 })
                 .ok();
@@ -412,7 +418,7 @@ impl CoffreApp {
                 && now.duration_since(session.last_activity) >= Duration::from_secs(minutes as u64 * 60)
             {
                 self.lock(window, cx);
-                toast(window, cx, Level::Info, "Coffre verrouillé automatiquement");
+                toast(window, cx, Level::Info, tr!("toast.auto_locked"));
             }
         }
 
@@ -422,7 +428,7 @@ impl CoffreApp {
             // Le presse-papiers n'est effacé que s'il contient encore la valeur copiée.
             if current.as_deref().map(String::as_str) == Some(secret.value.as_str()) {
                 cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-                toast(window, cx, Level::Info, "Presse-papiers effacé");
+                toast(window, cx, Level::Info, tr!("toast.clipboard_cleared"));
             }
         }
     }
@@ -443,6 +449,53 @@ impl CoffreApp {
         style::set_dark(self.settings.dark, cx);
         cx.notify();
     }
+
+    /// Change la langue de l'interface (`None` : celle du système).
+    fn set_language(&mut self, language: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.language = language.map(str::to_string);
+        self.settings.save();
+        i18n::apply(language);
+        // Textes gardés d'un rendu à l'autre : jauges, erreurs et indications des champs.
+        clear_strength_cache();
+        match &mut self.screen {
+            Screen::Setup(unlock) | Screen::Locked(unlock) => {
+                unlock.error = None;
+                set_placeholder(&unlock.password, tr!("master.password"), window, cx);
+                set_placeholder(&unlock.confirm, tr!("password.confirm"), window, cx);
+            }
+            Screen::Open(session) => {
+                set_placeholder(&session.search, tr!("list.search"), window, cx);
+                if let Some(form) = &mut session.editor {
+                    form.retranslate(&session.vault, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Bouton affichant la langue actuelle, avec un menu pour en changer.
+    fn language_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        let choice = self.settings.language.clone();
+        Button::new("language")
+            .ghost()
+            .xsmall()
+            .label(i18n::current_name())
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                let system = (None, tr!("language.system"));
+                let languages = i18n::LANGUAGES.map(|(code, name)| (Some(code), name.into()));
+                std::iter::once(system).chain(languages).fold(menu, |menu, (code, name)| {
+                    let this = this.clone();
+                    menu.item(
+                        PopupMenuItem::new(name)
+                            .checked(choice.as_deref() == code)
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |app, cx| app.set_language(code, window, cx)).ok();
+                            }),
+                    )
+                })
+            })
+    }
 }
 
 // --- Écran de création / déverrouillage --------------------------------------
@@ -452,12 +505,12 @@ impl Unlock {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Mot de passe maître")
+                .placeholder(tr!("master.password"))
         });
         let confirm = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Confirmez le mot de passe")
+                .placeholder(tr!("password.confirm"))
         });
         let subscriptions = [&password, &confirm]
             .into_iter()
@@ -500,14 +553,13 @@ impl CoffreApp {
         if creating {
             if password.chars().count() < MIN_MASTER_LENGTH {
                 unlock.error = Some(
-                    format!("Le mot de passe maître doit contenir au moins {MIN_MASTER_LENGTH} caractères")
-                        .into(),
+                    tr!("error.master_length", min = MIN_MASTER_LENGTH),
                 );
                 cx.notify();
                 return;
             }
             if *password != *input_value(&unlock.confirm, cx) {
-                unlock.error = Some("Les deux mots de passe ne correspondent pas".into());
+                unlock.error = Some(tr!("error.mismatch"));
                 cx.notify();
                 return;
             }
@@ -530,7 +582,7 @@ impl CoffreApp {
         let data = match std::fs::read(&path) {
             Ok(data) => data,
             Err(e) => {
-                unlock.error = Some(format!("Impossible de lire le coffre : {e}").into());
+                unlock.error = Some(tr!("error.read", error = e));
                 cx.notify();
                 return;
             }
@@ -567,13 +619,13 @@ impl CoffreApp {
         if let Err(e) = vault::write_file(&self.path, &vault.encrypt(&key)) {
             if let Some(unlock) = self.unlock_mut() {
                 unlock.busy = false;
-                unlock.error = Some(format!("Impossible d'enregistrer le coffre : {e}").into());
+                unlock.error = Some(tr!("error.write", error = e));
             }
             cx.notify();
             return;
         }
         self.open_session(vault, key, window, cx);
-        toast(window, cx, Level::Success, "Votre coffre est prêt !");
+        toast(window, cx, Level::Success, tr!("toast.vault_ready"));
     }
 
     fn vault_opened(
@@ -586,14 +638,14 @@ impl CoffreApp {
             Ok((vault, key)) => {
                 let count = vault.entries.len();
                 self.open_session(vault, key, window, cx);
-                toast(window, cx, Level::Success, format!("Coffre déverrouillé · {count} éléments"));
+                toast(window, cx, Level::Success, tr!("toast.unlocked", items = i18n::plural("list.items", count)));
             }
             Err(error) => self.unlock_failed(error, window, cx),
         }
     }
 
     fn open_session(&mut self, vault: Vault, key: MasterKey, window: &mut Window, cx: &mut Context<Self>) {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Rechercher…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("list.search")));
         let subscription = cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
             if let InputEvent::Change = event {
                 cx.notify();
@@ -624,7 +676,7 @@ fn save(path: &Path, session: &Session, window: &mut Window, cx: &mut App) -> bo
     match vault::write_file(path, &session.vault.encrypt(&session.key)) {
         Ok(()) => true,
         Err(e) => {
-            toast(window, cx, Level::Error, format!("Échec de l'enregistrement : {e}"));
+            toast(window, cx, Level::Error, tr!("error.save", error = e));
             false
         }
     }
@@ -666,7 +718,7 @@ impl CoffreApp {
         cx.notify();
     }
 
-    fn copy(&mut self, message: &str, value: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy(&mut self, message: SharedString, value: String, window: &mut Window, cx: &mut Context<Self>) {
         if value.is_empty() {
             return;
         }
@@ -679,7 +731,7 @@ impl CoffreApp {
             window,
             cx,
             Level::Success,
-            format!("{message} · effacé dans {} s", CLIPBOARD_TIMEOUT.as_secs()),
+            tr!("toast.copied", message = message, seconds = CLIPBOARD_TIMEOUT.as_secs()),
         );
     }
 
@@ -689,7 +741,7 @@ impl CoffreApp {
         if text.is_empty() {
             cx.propagate();
         } else {
-            self.copy("Sélection copiée", text, window, cx);
+            self.copy(tr!("toast.selection_copied"), text, window, cx);
         }
     }
 
@@ -698,7 +750,7 @@ impl CoffreApp {
         if url.starts_with("https://") || url.starts_with("http://") {
             cx.open_url(&url);
         } else {
-            toast(window, cx, Level::Error, "Seuls les liens http(s) peuvent être ouverts");
+            toast(window, cx, Level::Error, tr!("error.link"));
         }
     }
 
@@ -766,7 +818,7 @@ impl CoffreApp {
             return;
         };
         if form.title.read(cx).value().trim().is_empty() {
-            form.error = Some("Donnez un titre à cette entrée".into());
+            form.error = Some(tr!("error.title_required"));
             let title = form.title.clone();
             focus_input(&title, window, cx);
             cx.notify();
@@ -784,7 +836,7 @@ impl CoffreApp {
                 window,
                 cx,
                 Level::Success,
-                if is_new { "Entrée créée" } else { "Modifications enregistrées" },
+                if is_new { tr!("toast.entry_created") } else { tr!("toast.entry_saved") },
             );
         }
         let search = session.search.clone();
@@ -803,17 +855,17 @@ impl CoffreApp {
         let Some(entry) = self.session().and_then(|s| s.vault.get(id)) else {
             return;
         };
-        let title: SharedString = format!("Supprimer « {} » ?", entry.title).into();
+        let title: SharedString = tr!("entry.delete_title", title = entry.title);
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
                 .title(title.clone())
-                .description("Cette action est définitive. L'entrée sera supprimée de votre coffre.")
+                .description(tr!("entry.delete_warning"))
                 .confirm()
-                .ok_text("Supprimer")
+                .ok_text(tr!("action.delete"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Annuler")
+                .cancel_text(tr!("action.cancel"))
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |app, cx| app.delete_entry(id, window, cx)).ok();
                     true
@@ -831,7 +883,7 @@ impl CoffreApp {
             session.selected = None;
         }
         if save(&path, session, window, cx) {
-            toast(window, cx, Level::Info, "Entrée supprimée");
+            toast(window, cx, Level::Info, tr!("toast.entry_deleted"));
         }
         cx.notify();
     }
@@ -842,7 +894,7 @@ impl CoffreApp {
 fn category_choices(vault: &Vault) -> Vec<CategoryChoice> {
     std::iter::once(CategoryChoice {
         id: None,
-        name: "Aucune".into(),
+        name: tr!("category.none"),
     })
     .chain(vault.sorted_categories().into_iter().map(|c| CategoryChoice {
         id: Some(c.id),
@@ -852,6 +904,25 @@ fn category_choices(vault: &Vault) -> Vec<CategoryChoice> {
 }
 
 impl Form {
+    /// Met à jour les textes du formulaire ouvert après un changement de langue.
+    fn retranslate(&mut self, vault: &Vault, window: &mut Window, cx: &mut Context<CoffreApp>) {
+        self.error = None;
+        set_placeholder(&self.title, tr!("placeholder.title"), window, cx);
+        set_placeholder(&self.username, tr!("placeholder.username"), window, cx);
+        set_placeholder(&self.password, tr!("field.password"), window, cx);
+        set_placeholder(&self.url, tr!("placeholder.url"), window, cx);
+        set_placeholder(&self.tags, tr!("placeholder.tags"), window, cx);
+        self.description.update(cx, |state, cx| {
+            state.set_placeholder(tr!("placeholder.description"), window, cx)
+        });
+        let choices = category_choices(vault);
+        let selected = self.category;
+        self.category_select.update(cx, |state, cx| {
+            state.set_items(choices, window, cx);
+            state.set_selected_value(&selected, window, cx);
+        });
+    }
+
     fn new(
         entry: Option<&Entry>,
         category: Option<Uuid>,
@@ -860,17 +931,17 @@ impl Form {
         window: &mut Window,
         cx: &mut Context<CoffreApp>,
     ) -> Self {
-        let text_input = |placeholder: &'static str, value: &str, window: &mut Window, cx: &mut Context<CoffreApp>| {
+        let text_input = |placeholder: SharedString, value: &str, window: &mut Window, cx: &mut Context<CoffreApp>| {
             let value = value.to_string();
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
-        let title = text_input("ex. GitHub, Banque, Netflix…", entry.map_or("", |e| &e.title), window, cx);
-        let username = text_input("nom@exemple.fr", entry.map_or("", |e| &e.username), window, cx);
-        let password = text_input("Mot de passe", entry.map_or("", |e| &e.password), window, cx);
+        let title = text_input(tr!("placeholder.title"), entry.map_or("", |e| &e.title), window, cx);
+        let username = text_input(tr!("placeholder.username"), entry.map_or("", |e| &e.username), window, cx);
+        let password = text_input(tr!("field.password"), entry.map_or("", |e| &e.password), window, cx);
         password.update(cx, |state, cx| state.set_masked(true, window, cx));
-        let url = text_input("https://exemple.fr", entry.map_or("", |e| &e.url), window, cx);
+        let url = text_input(tr!("placeholder.url"), entry.map_or("", |e| &e.url), window, cx);
         let tags = text_input(
-            "perso, important… (séparés par des virgules)",
+            tr!("placeholder.tags"),
             &entry.map(|e| e.tags.join(", ")).unwrap_or_default(),
             window,
             cx,
@@ -879,7 +950,7 @@ impl Form {
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(5)
-                .placeholder("Notes, questions secrètes, codes de récupération…")
+                .placeholder(tr!("placeholder.description"))
                 .default_value(description_text)
         });
 
@@ -1111,7 +1182,7 @@ impl CoffreApp {
         }
     }
 
-    fn new_input(placeholder: &'static str, masked: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn new_input(placeholder: SharedString, masked: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(masked))
     }
 
@@ -1131,7 +1202,7 @@ impl CoffreApp {
         };
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("ex. Administratif, Santé, Maison…")
+                .placeholder(tr!("placeholder.category"))
                 .default_value(value)
         });
         self.open_modal(
@@ -1204,7 +1275,7 @@ impl CoffreApp {
                 window,
                 cx,
                 Level::Success,
-                if is_new { "Catégorie créée" } else { "Catégorie modifiée" },
+                if is_new { tr!("toast.category_created") } else { tr!("toast.category_updated") },
             );
         }
     }
@@ -1246,15 +1317,15 @@ impl CoffreApp {
         let saved = save(&path, session, window, cx);
         self.close_modal(window, cx);
         if saved {
-            toast(window, cx, Level::Info, "Catégorie supprimée");
+            toast(window, cx, Level::Info, tr!("toast.category_deleted"));
         }
     }
 
     // Export
 
     fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let password = Self::new_input("Mot de passe", true, window, cx);
-        let confirm = Self::new_input("Confirmez le mot de passe", true, window, cx);
+        let password = Self::new_input(tr!("field.password"), true, window, cx);
+        let confirm = Self::new_input(tr!("password.confirm"), true, window, cx);
         self.open_modal(
             Modal::Export {
                 separate: false,
@@ -1295,12 +1366,12 @@ impl CoffreApp {
         if separate {
             let value = input_value(password, cx);
             if value.chars().count() < MIN_MASTER_LENGTH {
-                *error = Some(format!("Le mot de passe doit contenir au moins {MIN_MASTER_LENGTH} caractères").into());
+                *error = Some(tr!("error.password_length", min = MIN_MASTER_LENGTH));
                 cx.notify();
                 return;
             }
             if *value != *input_value(confirm, cx) {
-                *error = Some("Les deux mots de passe ne correspondent pas".into());
+                *error = Some(tr!("error.mismatch"));
                 cx.notify();
                 return;
             }
@@ -1315,9 +1386,9 @@ impl CoffreApp {
                 .background_executor()
                 .spawn(async move {
                     rfd::AsyncFileDialog::new()
-                        .set_title("Exporter le coffre")
+                        .set_title(tr!("export.title"))
                         .set_file_name(file_name)
-                        .add_filter("Coffre chiffré", &["coffre"])
+                        .add_filter(tr!("file.filter"), &["coffre"])
                         .save_file()
                         .await
                         .map(|handle| handle.path().to_path_buf())
@@ -1375,17 +1446,14 @@ impl CoffreApp {
                     window,
                     cx,
                     Level::Success,
-                    format!(
-                        "Coffre exporté vers {}",
-                        target.file_name().unwrap_or_default().to_string_lossy()
-                    ),
+                    tr!("toast.exported", file = target.file_name().unwrap_or_default().to_string_lossy()),
                 );
             }
             Err(e) => {
                 if let Some(Modal::Export { busy, .. }) = self.modal_mut() {
                     *busy = false;
                 }
-                self.set_modal_error(format!("Échec de l'export : {e}"), cx);
+                self.set_modal_error(tr!("error.export", error = e), cx);
             }
         }
     }
@@ -1398,8 +1466,8 @@ impl CoffreApp {
                 .background_executor()
                 .spawn(async {
                     let handle = rfd::AsyncFileDialog::new()
-                        .set_title("Importer un coffre")
-                        .add_filter("Coffre chiffré", &["coffre"])
+                        .set_title(tr!("import.title"))
+                        .add_filter(tr!("file.filter"), &["coffre"])
                         .pick_file()
                         .await?;
                     Some((handle.file_name(), handle.read().await))
@@ -1418,10 +1486,10 @@ impl CoffreApp {
             return;
         }
         if !crypto::looks_like_vault(&data) {
-            toast(window, cx, Level::Error, "Ce fichier n'est pas un coffre valide");
+            toast(window, cx, Level::Error, tr!("error.invalid_file"));
             return;
         }
-        let password = Self::new_input("Mot de passe", true, window, cx);
+        let password = Self::new_input(tr!("field.password"), true, window, cx);
         self.open_modal(
             Modal::Import {
                 file_name,
@@ -1481,7 +1549,11 @@ impl CoffreApp {
                         window,
                         cx,
                         Level::Success,
-                        format!("Import terminé · {added} ajoutée(s), {updated} mise(s) à jour"),
+                        tr!(
+                            "toast.imported",
+                            added = i18n::plural("import.added", added),
+                            updated = i18n::plural("import.updated", updated)
+                        ),
                     );
                 }
             }
@@ -1501,9 +1573,9 @@ impl CoffreApp {
     // Mot de passe maître
 
     fn open_change_master(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = Self::new_input("Mot de passe actuel", true, window, cx);
-        let new = Self::new_input("Nouveau mot de passe", true, window, cx);
-        let confirm = Self::new_input("Confirmez le nouveau mot de passe", true, window, cx);
+        let current = Self::new_input(tr!("master.current"), true, window, cx);
+        let new = Self::new_input(tr!("master.new"), true, window, cx);
+        let confirm = Self::new_input(tr!("master.confirm_new"), true, window, cx);
         self.open_modal(
             Modal::ChangeMaster {
                 current,
@@ -1532,20 +1604,20 @@ impl CoffreApp {
         let new_value = input_value(new, cx);
         if new_value.chars().count() < MIN_MASTER_LENGTH {
             *error = Some(
-                format!("Le nouveau mot de passe doit contenir au moins {MIN_MASTER_LENGTH} caractères").into(),
+                tr!("error.new_password_length", min = MIN_MASTER_LENGTH),
             );
             cx.notify();
             return;
         }
         if *new_value != *input_value(confirm, cx) {
-            *error = Some("Les deux mots de passe ne correspondent pas".into());
+            *error = Some(tr!("error.mismatch"));
             cx.notify();
             return;
         }
         let data = match std::fs::read(&path) {
             Ok(data) => data,
             Err(e) => {
-                *error = Some(format!("Impossible de lire le coffre : {e}").into());
+                *error = Some(tr!("error.read", error = e));
                 cx.notify();
                 return;
             }
@@ -1557,7 +1629,7 @@ impl CoffreApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    crypto::open(&current, &data).map_err(|_| "Le mot de passe actuel est incorrect".to_string())?;
+                    crypto::open(&current, &data).map_err(|_| tr!("error.current_password").to_string())?;
                     MasterKey::create(&new_value).map_err(|e| e.to_string())
                 })
                 .await;
@@ -1577,7 +1649,7 @@ impl CoffreApp {
                 let saved = save(&path, session, window, cx);
                 self.close_modal(window, cx);
                 if saved {
-                    toast(window, cx, Level::Success, "Mot de passe maître modifié");
+                    toast(window, cx, Level::Success, tr!("toast.master_changed"));
                 }
             }
             Err(e) => {
@@ -1630,7 +1702,8 @@ impl Render for CoffreApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title: SharedString = match self.session() {
             Some(session) => {
-                format!("Coffre — {} éléments — {}", session.vault.entries.len(), self.display_path()).into()
+                let items = i18n::plural("list.items", session.vault.entries.len());
+                format!("Coffre — {items} — {}", self.display_path()).into()
             }
             None => format!("Coffre — {}", self.display_path()).into(),
         };
@@ -1705,17 +1778,17 @@ impl CoffreApp {
                 .child(strength_meter("unlock-strength", &password, &[], cx))
                 .child(Alert::warning(
                     "unlock-warning",
-                    "Ce mot de passe ne peut pas être récupéré : ne l'oubliez pas !",
+                    tr!("unlock.warning"),
                 ));
         }
         if let Some(error) = &unlock.error {
             form = form.child(Alert::error("unlock-error", error.clone()));
         }
         let label = match (creating, unlock.busy) {
-            (true, false) => "Créer mon coffre",
-            (true, true) => "Création…",
-            (false, false) => "Déverrouiller",
-            (false, true) => "Déverrouillage…",
+            (true, false) => tr!("unlock.create"),
+            (true, true) => tr!("unlock.creating"),
+            (false, false) => tr!("unlock.unlock"),
+            (false, true) => tr!("unlock.unlocking"),
         };
         form = form.child(
             Button::new("unlock-submit")
@@ -1736,7 +1809,7 @@ impl CoffreApp {
                         .ghost()
                         .small()
                         .icon(UiIcon::new(Icon::Folder))
-                        .label("Ouvrir un coffre…")
+                        .label(tr!("nav.open"))
                         .disabled(unlock.busy)
                         .on_click(cx.listener(|this, _, window, cx| this.open_file(window, cx))),
                 )
@@ -1745,7 +1818,7 @@ impl CoffreApp {
                         .ghost()
                         .small()
                         .icon(UiIcon::new(Icon::FilePlus))
-                        .label("Nouveau coffre…")
+                        .label(tr!("nav.new"))
                         .disabled(unlock.busy)
                         .on_click(cx.listener(|this, _, window, cx| this.new_file(window, cx))),
                 ),
@@ -1766,7 +1839,7 @@ impl CoffreApp {
                 div()
                     .text_size(px(26.))
                     .font_weight(FontWeight::BOLD)
-                    .child(if creating { "Bienvenue dans Coffre" } else { "Coffre verrouillé" }),
+                    .child(if creating { tr!("unlock.welcome") } else { tr!("unlock.locked") }),
             )
             .child(
                 div()
@@ -1774,9 +1847,9 @@ impl CoffreApp {
                     .text_center()
                     .text_color(theme.muted_foreground)
                     .child(if creating {
-                        "Choisissez un mot de passe maître pour protéger vos identifiants."
+                        tr!("unlock.create_hint")
                     } else {
-                        "Saisissez votre mot de passe maître pour continuer."
+                        tr!("unlock.hint")
                     }),
             )
             .child(
@@ -1792,7 +1865,14 @@ impl CoffreApp {
                     .child(sized_icon(Icon::Key, 14.).text_color(theme.primary))
                     .child(self.file_name()),
             )
-            .child(form);
+            .child(form)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .text_color(theme.muted_foreground)
+                    .child(sized_icon(Icon::Globe, 14.))
+                    .child(self.language_button(cx)),
+            );
 
         div().size_full().flex().items_center().justify_center().child(card)
     }
@@ -1875,7 +1955,7 @@ impl CoffreApp {
                                     .secondary()
                                     .xsmall()
                                     .icon(UiIcon::new(Icon::Edit))
-                                    .tooltip("Modifier la catégorie")
+                                    .tooltip(tr!("category.edit"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_category(Some(id), window, cx)
                                     })),
@@ -1888,13 +1968,13 @@ impl CoffreApp {
             categories = categories.child(nav_item(
                 "nav-uncategorized".into(),
                 dot(theme.muted_foreground).into_any_element(),
-                "Sans catégorie".into(),
+                tr!("nav.uncategorized"),
                 uncategorized,
                 Filter::Uncategorized,
             ));
         }
 
-        let action = |id: &'static str, icon: Icon, label: &'static str| {
+        let action = |id: &'static str, icon: Icon, label: SharedString| {
             h_flex()
                 .id(id)
                 .w_full()
@@ -1927,14 +2007,14 @@ impl CoffreApp {
             .child(nav_item(
                 "nav-all".into(),
                 sized_icon(Icon::Grid, 16.).into_any_element(),
-                "Tous les éléments".into(),
+                tr!("nav.all"),
                 entries.len(),
                 Filter::All,
             ))
             .child(nav_item(
                 "nav-favorites".into(),
                 sized_icon(Icon::Star, 16.).into_any_element(),
-                "Favoris".into(),
+                tr!("nav.favorites"),
                 entries.iter().filter(|e| e.favorite).count(),
                 Filter::Favorites,
             ))
@@ -1943,13 +2023,13 @@ impl CoffreApp {
                     .pt_3()
                     .pr_1()
                     .justify_between()
-                    .child(section_label("Catégories", cx))
+                    .child(section_label(&tr!("nav.categories"), cx))
                     .child(
                         Button::new("new-category")
                             .ghost()
                             .xsmall()
                             .icon(UiIcon::new(Icon::Plus))
-                            .tooltip("Nouvelle catégorie")
+                            .tooltip(tr!("category.new"))
                             .on_click(cx.listener(|this, _, window, cx| this.open_category(None, window, cx))),
                     ),
             )
@@ -1962,35 +2042,46 @@ impl CoffreApp {
                     .overflow_y_scrollbar(),
             )
             .child(
-                action("open-file", Icon::Folder, "Ouvrir un coffre…")
+                action("open-file", Icon::Folder, tr!("nav.open"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_file(window, cx))),
             )
             .child(
-                action("new-file", Icon::FilePlus, "Nouveau coffre…")
+                action("new-file", Icon::FilePlus, tr!("nav.new"))
                     .on_click(cx.listener(|this, _, window, cx| this.new_file(window, cx))),
             )
             .child(
-                action("import", Icon::Download, "Importer…")
+                action("import", Icon::Download, tr!("nav.import"))
                     .on_click(cx.listener(|this, _, window, cx| this.import(window, cx))),
             )
             .child(
-                action("export", Icon::Upload, "Exporter…")
+                action("export", Icon::Upload, tr!("nav.export"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx))),
             )
             .child(
-                action("master", Icon::Key, "Mot de passe maître")
+                action("master", Icon::Key, tr!("master.password"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_change_master(window, cx))),
             )
             .child(
                 action(
                     "theme",
                     if dark { Icon::Sun } else { Icon::Moon },
-                    if dark { "Thème clair" } else { "Thème sombre" },
+                    if dark { tr!("nav.light") } else { tr!("nav.dark") },
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
             )
             .child(
-                action("lock", Icon::Lock, "Verrouiller")
+                h_flex()
+                    .w_full()
+                    .gap_2p5()
+                    .px_2p5()
+                    .py_1()
+                    .text_sm()
+                    .child(sized_icon(Icon::Globe, 16.))
+                    .child(div().flex_1().child(tr!("language.label")))
+                    .child(self.language_button(cx)),
+            )
+            .child(
+                action("lock", Icon::Lock, tr!("nav.lock"))
                     .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
             )
     }
@@ -1998,9 +2089,9 @@ impl CoffreApp {
     fn view_list(&self, session: &Session, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let title: SharedString = match session.filter {
-            Filter::All => "Tous les éléments".into(),
-            Filter::Favorites => "Favoris".into(),
-            Filter::Uncategorized => "Sans catégorie".into(),
+            Filter::All => tr!("nav.all"),
+            Filter::Favorites => tr!("nav.favorites"),
+            Filter::Uncategorized => tr!("nav.uncategorized"),
             Filter::Category(id) => session
                 .vault
                 .category(id)
@@ -2030,7 +2121,7 @@ impl CoffreApp {
                             .ghost()
                             .small()
                             .icon(UiIcon::new(Icon::Edit))
-                            .tooltip("Modifier la catégorie")
+                            .tooltip(tr!("category.edit"))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_category(Some(id), window, cx))),
                     )
                 },
@@ -2040,8 +2131,8 @@ impl CoffreApp {
                 Button::new("new-entry")
                     .primary()
                     .icon(UiIcon::new(Icon::Plus))
-                    .label("Nouveau")
-                    .tooltip("Nouvelle entrée (Ctrl+N)")
+                    .label(tr!("list.new"))
+                    .tooltip(tr!("list.new_tooltip"))
                     .on_click(cx.listener(|this, _, window, cx| this.new_entry(window, cx))),
             );
 
@@ -2050,11 +2141,11 @@ impl CoffreApp {
         let count = entries.len();
         let list = if entries.is_empty() {
             let (message, hint) = if session.vault.entries.is_empty() {
-                ("Votre coffre est vide", "Créez votre première entrée avec « Nouveau »")
+                (tr!("list.vault_empty"), tr!("list.vault_empty_hint"))
             } else if query.trim().is_empty() && matches!(session.filter, Filter::Category(_)) {
-                ("Cette catégorie est vide", "Ajoutez-y une entrée avec « Nouveau »")
+                (tr!("list.category_empty"), tr!("list.category_empty_hint"))
             } else {
-                ("Aucun résultat", "Essayez une autre recherche ou un autre filtre")
+                (tr!("list.no_result"), tr!("list.no_result_hint"))
             };
             v_flex()
                 .flex_1()
@@ -2103,7 +2194,7 @@ impl CoffreApp {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{count} élément(s)")),
+                    .child(i18n::plural("list.items", count)),
             )
             .child(list)
     }
@@ -2185,25 +2276,25 @@ impl CoffreApp {
                         div()
                             .text_size(px(22.))
                             .font_weight(FontWeight::BOLD)
-                            .child("Vos mots de passe, en sécurité"),
+                            .child(tr!("detail.safe")),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child("Sélectionnez une entrée dans la liste ou créez-en une nouvelle."),
+                            .child(tr!("detail.select_hint")),
                     )
                     .child(
                         Button::new("empty-new")
                             .primary()
-                            .label("Créer une entrée")
+                            .label(tr!("detail.create"))
                             .on_click(cx.listener(|this, _, window, cx| this.new_entry(window, cx))),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Ctrl+N nouvelle entrée · Ctrl+F rechercher · Ctrl+L verrouiller"),
+                            .child(tr!("detail.shortcuts")),
                     )
                     .into_any_element()
             }
@@ -2252,14 +2343,14 @@ impl CoffreApp {
                     } else {
                         UiIcon::new(Icon::Star)
                     })
-                    .tooltip(if entry.favorite { "Retirer des favoris" } else { "Ajouter aux favoris" })
+                    .tooltip(if entry.favorite { tr!("detail.unfavorite") } else { tr!("detail.favorite") })
                     .on_click(cx.listener(move |this, _, window, cx| this.toggle_favorite(id, window, cx))),
             )
             .child(
                 Button::new("edit")
                     .secondary()
                     .icon(UiIcon::new(Icon::Edit))
-                    .label("Modifier")
+                    .label(tr!("action.edit"))
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_entry(id, window, cx))),
             )
             // Séparateur : éloigne l'action destructive de « Modifier ».
@@ -2269,7 +2360,7 @@ impl CoffreApp {
                     .danger()
                     .outline()
                     .icon(UiIcon::new(Icon::Trash))
-                    .label("Supprimer")
+                    .label(tr!("action.delete"))
                     .on_click(cx.listener(move |this, _, window, cx| this.ask_delete(id, window, cx))),
             );
 
@@ -2278,12 +2369,12 @@ impl CoffreApp {
             let username = entry.username.clone();
             fields.push(
                 field(
-                    "Identifiant",
+                    tr!("field.username"),
                     div().child(entry.username.clone()),
                     vec![
-                        copy_button("copy-username", "Copier l'identifiant")
+                        copy_button("copy-username", tr!("copy.username"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.copy("Identifiant copié", username.clone(), window, cx)
+                                this.copy(tr!("toast.username_copied"), username.clone(), window, cx)
                             }))
                             .into_any_element(),
                     ],
@@ -2301,7 +2392,7 @@ impl CoffreApp {
             let password = entry.password.clone();
             fields.push(
                 field(
-                    "Mot de passe",
+                    tr!("field.password"),
                     v_flex()
                         .gap_2()
                         .child(div().font_family(theme.mono_font_family.clone()).child(shown))
@@ -2316,12 +2407,12 @@ impl CoffreApp {
                             .ghost()
                             .small()
                             .icon(UiIcon::new(if session.reveal { Icon::EyeOff } else { Icon::Eye }))
-                            .tooltip(if session.reveal { "Masquer" } else { "Afficher" })
+                            .tooltip(if session.reveal { tr!("detail.hide") } else { tr!("detail.show") })
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_reveal(cx)))
                             .into_any_element(),
-                        copy_button("copy-password", "Copier le mot de passe")
+                        copy_button("copy-password", tr!("copy.password"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.copy("Mot de passe copié", password.clone(), window, cx)
+                                this.copy(tr!("toast.password_copied"), password.clone(), window, cx)
                             }))
                             .into_any_element(),
                     ],
@@ -2335,19 +2426,19 @@ impl CoffreApp {
             let copy = entry.url.clone();
             fields.push(
                 field(
-                    "Site web",
+                    tr!("field.url"),
                     div().text_color(theme.link).child(entry.url.clone()),
                     vec![
                         Button::new("open-url")
                             .ghost()
                             .small()
                             .icon(UiIcon::new(Icon::External))
-                            .tooltip("Ouvrir dans le navigateur")
+                            .tooltip(tr!("detail.open_url"))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_url(&open, window, cx)))
                             .into_any_element(),
-                        copy_button("copy-url", "Copier l'adresse")
+                        copy_button("copy-url", tr!("copy.url"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.copy("Adresse copiée", copy.clone(), window, cx)
+                                this.copy(tr!("toast.url_copied"), copy.clone(), window, cx)
                             }))
                             .into_any_element(),
                     ],
@@ -2380,10 +2471,10 @@ impl CoffreApp {
                     .child(
                         h_flex()
                             .justify_between()
-                            .child(section_label("Description", cx))
-                            .child(copy_button("copy-description", "Copier la description").on_click(cx.listener(
+                            .child(section_label(&tr!("field.description"), cx))
+                            .child(copy_button("copy-description", tr!("copy.description")).on_click(cx.listener(
                                 move |this, _, window, cx| {
-                                    this.copy("Description copiée", description.clone(), window, cx)
+                                    this.copy(tr!("toast.description_copied"), description.clone(), window, cx)
                                 },
                             ))),
                     )
@@ -2407,18 +2498,22 @@ impl CoffreApp {
             );
         }
 
-        let mut dates = format!(
-            "Créé le {} · Modifié le {}",
-            entry.created_at.with_timezone(&Local).format("%d/%m/%Y à %H:%M"),
-            entry.updated_at.with_timezone(&Local).format("%d/%m/%Y à %H:%M"),
-        );
+        let date_format = tr!("detail.date_format");
+        let date = |at: chrono::DateTime<Utc>| at.with_timezone(&Local).format(&date_format).to_string();
+        let mut dates = tr!(
+            "detail.dates",
+            created = date(entry.created_at),
+            updated = date(entry.updated_at)
+        )
+        .to_string();
         if let Some(changed) = entry.password_changed_at {
             let days = (Utc::now() - changed).num_days();
-            dates.push_str(&match days {
-                0 => " · Mot de passe changé aujourd'hui".to_string(),
-                1 => " · Mot de passe changé hier".to_string(),
-                d => format!(" · Mot de passe changé il y a {d} jours"),
-            });
+            let changed = match days {
+                0 => tr!("detail.password_today"),
+                1 => tr!("detail.password_yesterday"),
+                _ => tr!("detail.password_days", days = days),
+            };
+            dates.push_str(&format!(" · {changed}"));
         }
         body = body.child(div().text_xs().text_color(theme.muted_foreground).child(dates));
 
@@ -2452,8 +2547,8 @@ impl CoffreApp {
                         Button::new("generate")
                             .primary()
                             .icon(UiIcon::new(Icon::Zap))
-                            .label("Générer")
-                            .tooltip("Générer un mot de passe robuste")
+                            .label(tr!("generator.generate"))
+                            .tooltip(tr!("generator.tooltip"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.with_form(cx, |form, cx| form.generate(window, cx))
                             })),
@@ -2474,9 +2569,9 @@ impl CoffreApp {
                             .ghost()
                             .xsmall()
                             .label(if form.show_generator {
-                                "Masquer les options ▴"
+                                tr!("generator.hide")
                             } else {
-                                "Options du générateur ▾"
+                                tr!("generator.show")
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.with_form(cx, |form, _| form.show_generator = !form.show_generator)
@@ -2486,7 +2581,7 @@ impl CoffreApp {
 
         if form.show_generator {
             let options = &form.generator;
-            let option = |id: &'static str, label: &'static str, value: bool, set: fn(&mut generator::Options, bool)| {
+            let option = |id: &'static str, label: SharedString, value: bool, set: fn(&mut generator::Options, bool)| {
                 Switch::new(id)
                     .label(label)
                     .checked(value)
@@ -2509,7 +2604,7 @@ impl CoffreApp {
                     .child(
                         h_flex()
                             .gap_3()
-                            .child(div().w(px(80.)).text_sm().child("Longueur"))
+                            .child(div().w(px(80.)).text_sm().child(tr!("generator.length")))
                             .child(div().flex_1().child(Slider::new(&form.length)))
                             .child(
                                 div()
@@ -2522,13 +2617,13 @@ impl CoffreApp {
                     .child(
                         h_flex()
                             .gap_5()
-                            .child(option("gen-upper", "Majuscules", options.uppercase, |o, v| o.uppercase = v))
-                            .child(option("gen-digits", "Chiffres", options.digits, |o, v| o.digits = v))
-                            .child(option("gen-symbols", "Symboles", options.symbols, |o, v| o.symbols = v)),
+                            .child(option("gen-upper", tr!("generator.uppercase"), options.uppercase, |o, v| o.uppercase = v))
+                            .child(option("gen-digits", tr!("generator.digits"), options.digits, |o, v| o.digits = v))
+                            .child(option("gen-symbols", tr!("generator.symbols"), options.symbols, |o, v| o.symbols = v)),
                     )
                     .child(option(
                         "gen-ambiguous",
-                        "Éviter les caractères ambigus (l, I, O, 0, 1)",
+                        tr!("generator.ambiguous"),
                         options.avoid_ambiguous,
                         |o, v| o.avoid_ambiguous = v,
                     )),
@@ -2538,14 +2633,14 @@ impl CoffreApp {
         let card = card(cx)
             .p(px(22.))
             .gap_4()
-            .child(labeled("Titre *", Input::new(&form.title), cx))
+            .child(labeled(tr!("form.title"), Input::new(&form.title), cx))
             .child(
                 h_flex()
                     .gap_4()
                     .items_end()
                     .child(
                         div().flex_1().child(labeled(
-                            "Catégorie",
+                            tr!("form.category"),
                             h_flex()
                                 .gap_1p5()
                                 .child(div().flex_1().child(Select::new(&form.category_select)))
@@ -2553,7 +2648,7 @@ impl CoffreApp {
                                     Button::new("form-new-category")
                                         .ghost()
                                         .icon(UiIcon::new(Icon::Plus))
-                                        .tooltip("Nouvelle catégorie")
+                                        .tooltip(tr!("category.new"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_category(None, window, cx)
                                         })),
@@ -2564,7 +2659,7 @@ impl CoffreApp {
                     .child(
                         div().w(px(120.)).pb_2().child(
                             Checkbox::new("form-favorite")
-                                .label("Favori")
+                                .label(tr!("form.favorite"))
                                 .checked(form.favorite)
                                 .on_change(cx.listener(|this, value: &bool, _, cx| {
                                     let value = *value;
@@ -2573,11 +2668,11 @@ impl CoffreApp {
                         ),
                     ),
             )
-            .child(labeled("Identifiant ou e-mail", Input::new(&form.username), cx))
-            .child(labeled("Mot de passe", password_block, cx))
-            .child(labeled("Site web", Input::new(&form.url), cx))
-            .child(labeled("Tags", Input::new(&form.tags), cx))
-            .child(labeled("Description", Textarea::new(&form.description), cx));
+            .child(labeled(tr!("form.username"), Input::new(&form.username), cx))
+            .child(labeled(tr!("field.password"), password_block, cx))
+            .child(labeled(tr!("field.url"), Input::new(&form.url), cx))
+            .child(labeled(tr!("form.tags"), Input::new(&form.tags), cx))
+            .child(labeled(tr!("field.description"), Textarea::new(&form.description), cx));
 
         let body = v_flex()
             .gap(px(18.))
@@ -2585,7 +2680,7 @@ impl CoffreApp {
                 div()
                     .text_size(px(26.))
                     .font_weight(FontWeight::BOLD)
-                    .child(if form.id.is_some() { "Modifier l'entrée" } else { "Nouvelle entrée" }),
+                    .child(if form.id.is_some() { tr!("form.edit") } else { tr!("form.new") }),
             )
             .child(card)
             .when_some(form.error.clone(), |body, error| {
@@ -2605,19 +2700,19 @@ impl CoffreApp {
                     .flex_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Ctrl+S pour enregistrer · Échap pour annuler"),
+                    .child(tr!("form.shortcuts")),
             )
             .child(
                 Button::new("form-cancel")
                     .secondary()
-                    .label("Annuler")
+                    .label(tr!("action.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
             )
             .child(
                 Button::new("form-save")
                     .primary()
                     .icon(UiIcon::new(Icon::Check))
-                    .label("Enregistrer")
+                    .label(tr!("action.save"))
                     .on_click(cx.listener(|this, _, window, cx| this.save_entry(window, cx))),
             );
 
@@ -2647,7 +2742,7 @@ impl CoffreApp {
             .on_close(cx.listener(move |this, _: &ClickEvent, _, cx| this.modal_dismissed(id, cx)));
 
         let theme = cx.theme();
-        let heading = |icon: Icon, label: &'static str| {
+        let heading = |icon: Icon, label: SharedString| {
             h_flex()
                 .gap_2p5()
                 .child(sized_icon(icon, 22.).text_color(theme.primary))
@@ -2655,10 +2750,10 @@ impl CoffreApp {
         };
         let cancel = Button::new("modal-cancel")
             .secondary()
-            .label("Annuler")
+            .label(tr!("action.cancel"))
             .disabled(busy)
             .on_click(cx.listener(|this, _, window, cx| this.close_modal(window, cx)));
-        let submit = |label: &'static str, enabled: bool| {
+        let submit = |label: SharedString, enabled: bool| {
             Button::new("modal-submit")
                 .primary()
                 .label(label)
@@ -2680,21 +2775,21 @@ impl CoffreApp {
             } => {
                 let ready = !busy && !password.read(cx).value().is_empty();
                 dialog
-                    .title(heading(Icon::Download, "Importer un coffre"))
+                    .title(heading(Icon::Download, tr!("import.title")))
                     .child(
                         v_flex()
                             .gap_3p5()
-                            .child(muted_text(format!("Fichier : {file_name}"), cx))
+                            .child(muted_text(tr!("import.file", file = file_name), cx))
                             .child(muted_text(
-                                "Les entrées seront fusionnées avec votre coffre. En cas de doublon, la version la plus récente est conservée.",
+                                tr!("import.hint"),
                                 cx,
                             ))
-                            .child(labeled("Mot de passe de ce fichier", Input::new(password).mask_toggle(), cx))
+                            .child(labeled(tr!("import.password"), Input::new(password).mask_toggle(), cx))
                             .children(error_alert(error)),
                     )
                     .footer(footer(vec![
                         cancel.into_any_element(),
-                        submit(if busy { "Déchiffrement…" } else { "Importer" }, ready).into_any_element(),
+                        submit(if busy { tr!("import.decrypting") } else { tr!("import.submit") }, ready).into_any_element(),
                     ]))
             }
             Modal::ChangeMaster {
@@ -2706,25 +2801,25 @@ impl CoffreApp {
             } => {
                 let new_value = new.read(cx).value();
                 dialog
-                    .title(heading(Icon::Key, "Mot de passe maître"))
+                    .title(heading(Icon::Key, tr!("master.password")))
                     .child(
                         v_flex()
                             .gap_3p5()
-                            .child(labeled("Mot de passe actuel", Input::new(current).mask_toggle(), cx))
+                            .child(labeled(tr!("master.current"), Input::new(current).mask_toggle(), cx))
                             .child(labeled(
-                                "Nouveau mot de passe",
+                                tr!("master.new"),
                                 v_flex()
                                     .gap_2()
                                     .child(Input::new(new).mask_toggle())
                                     .child(strength_meter("master-strength", &new_value, &[], cx)),
                                 cx,
                             ))
-                            .child(labeled("Confirmation", Input::new(confirm).mask_toggle(), cx))
+                            .child(labeled(tr!("password.confirmation"), Input::new(confirm).mask_toggle(), cx))
                             .children(error_alert(error)),
                     )
                     .footer(footer(vec![
                         cancel.into_any_element(),
-                        submit(if busy { "Chiffrement…" } else { "Changer le mot de passe" }, !busy)
+                        submit(if busy { tr!("action.encrypting") } else { tr!("master.submit") }, !busy)
                             .into_any_element(),
                     ]))
             }
@@ -2739,12 +2834,12 @@ impl CoffreApp {
                 let mut body = v_flex()
                     .gap_3p5()
                     .child(muted_text(
-                        "Le fichier exporté est chiffré. Il peut être importé dans Coffre ou ouvert par double-clic.",
+                        tr!("export.hint"),
                         cx,
                     ))
                     .child(
                         Switch::new("export-separate")
-                            .label("Protéger l'export avec un autre mot de passe")
+                            .label(tr!("export.separate"))
                             .checked(separate)
                             .disabled(busy)
                             .on_change(cx.listener(|this, value: &bool, window, cx| {
@@ -2755,31 +2850,31 @@ impl CoffreApp {
                     let value = password.read(cx).value();
                     body = body
                         .child(labeled(
-                            "Mot de passe de l'export",
+                            tr!("export.password"),
                             v_flex()
                                 .gap_2()
                                 .child(Input::new(password).mask_toggle())
                                 .child(strength_meter("export-strength", &value, &[], cx)),
                             cx,
                         ))
-                        .child(labeled("Confirmation", Input::new(confirm).mask_toggle(), cx))
+                        .child(labeled(tr!("password.confirmation"), Input::new(confirm).mask_toggle(), cx))
                         .child(Alert::warning(
                             "export-warning",
-                            "Notez-le : il sera demandé pour importer ou ouvrir ce fichier.",
+                            tr!("export.warning"),
                         ));
                 } else {
-                    body = body.child(muted_text("L'export utilisera votre mot de passe maître actuel.", cx));
+                    body = body.child(muted_text(tr!("export.master_hint"), cx));
                 }
                 dialog
-                    .title(heading(Icon::Upload, "Exporter le coffre"))
+                    .title(heading(Icon::Upload, tr!("export.title")))
                     .child(body.children(error_alert(error)))
                     .footer(footer(vec![
                         cancel.into_any_element(),
                         submit(
                             match (busy, separate) {
-                                (false, _) => "Choisir l'emplacement…",
-                                (true, true) => "Chiffrement…",
-                                (true, false) => "Export…",
+                                (false, _) => tr!("export.choose"),
+                                (true, true) => tr!("action.encrypting"),
+                                (true, false) => tr!("export.exporting"),
                             },
                             !busy,
                         )
@@ -2808,16 +2903,16 @@ impl CoffreApp {
                     }),
                 );
                 let preview = name.read(cx).value().trim().to_string();
-                let preview = if preview.is_empty() { "Aperçu".to_string() } else { preview };
+                let preview = if preview.is_empty() { tr!("category.preview") } else { preview.into() };
 
                 let mut body = v_flex()
                     .gap_3p5()
-                    .child(labeled("Nom", Input::new(name), cx))
-                    .child(labeled("Couleur", swatches, cx))
+                    .child(labeled(tr!("category.name"), Input::new(name), cx))
+                    .child(labeled(tr!("category.color"), swatches, cx))
                     .child(
                         h_flex()
                             .gap_2p5()
-                            .child(muted_text("Aperçu :", cx))
+                            .child(muted_text(tr!("category.preview_label"), cx))
                             .child(chip(preview, style::category_color(*color))),
                     )
                     .children(error_alert(error));
@@ -2827,12 +2922,8 @@ impl CoffreApp {
                         .session()
                         .map_or(0, |s| s.vault.entries.iter().filter(|e| e.category == Some(*id)).count());
                     let warning = match count {
-                        0 => "Cette catégorie est vide. Confirmez la suppression.".to_string(),
-                        1 => "1 entrée n'aura plus de catégorie (elle n'est pas supprimée). Confirmez la suppression."
-                            .to_string(),
-                        n => format!(
-                            "{n} entrées n'auront plus de catégorie (elles ne sont pas supprimées). Confirmez la suppression."
-                        ),
+                        0 => tr!("category.delete_empty"),
+                        n => i18n::plural("category.delete_used", n),
                     };
                     body = body.child(Alert::warning("category-warning", warning));
                 }
@@ -2843,19 +2934,19 @@ impl CoffreApp {
                         Button::new("category-delete")
                             .danger()
                             .icon(UiIcon::new(Icon::Trash))
-                            .label(if *confirm_delete { "Confirmer" } else { "Supprimer" })
+                            .label(if *confirm_delete { tr!("action.confirm") } else { tr!("action.delete") })
                             .on_click(cx.listener(|this, _, window, cx| this.delete_category(window, cx)))
                             .into_any_element(),
                     );
                 }
                 buttons.push(div().flex_1().into_any_element());
                 buttons.push(cancel.into_any_element());
-                buttons.push(submit(if id.is_some() { "Enregistrer" } else { "Créer" }, true).into_any_element());
+                buttons.push(submit(if id.is_some() { tr!("action.save") } else { tr!("action.create") }, true).into_any_element());
 
                 dialog
                     .title(heading(
                         Icon::Tag,
-                        if id.is_some() { "Modifier la catégorie" } else { "Nouvelle catégorie" },
+                        if id.is_some() { tr!("category.edit") } else { tr!("category.new") },
                     ))
                     .child(body)
                     .footer(footer(buttons))
@@ -2887,7 +2978,7 @@ fn section_label(label: &str, cx: &App) -> Div {
         .child(label.to_uppercase())
 }
 
-fn labeled(label: &'static str, content: impl IntoElement, cx: &App) -> Div {
+fn labeled(label: impl Into<SharedString>, content: impl IntoElement, cx: &App) -> Div {
     v_flex()
         .w_full()
         .gap_1p5()
@@ -2896,7 +2987,7 @@ fn labeled(label: &'static str, content: impl IntoElement, cx: &App) -> Div {
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
-                .child(label),
+                .child(label.into()),
         )
         .child(content)
 }
@@ -2912,7 +3003,7 @@ fn card(cx: &App) -> Div {
         .shadow_md()
 }
 
-fn copy_button(id: &'static str, tooltip: &'static str) -> Button {
+fn copy_button(id: &'static str, tooltip: SharedString) -> Button {
     Button::new(id)
         .ghost()
         .small()
@@ -2920,7 +3011,7 @@ fn copy_button(id: &'static str, tooltip: &'static str) -> Button {
         .tooltip(tooltip)
 }
 
-fn field(label: &'static str, value: impl IntoElement, actions: Vec<AnyElement>, cx: &App) -> Div {
+fn field(label: SharedString, value: impl IntoElement, actions: Vec<AnyElement>, cx: &App) -> Div {
     h_flex()
         .gap_3()
         .px(px(18.))
@@ -3048,7 +3139,7 @@ fn strength_meter(id: &'static str, password: &str, user_inputs: &[&str], cx: &A
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("Temps estimé pour le casser : {}", estimate.crack_time)),
+                .child(tr!("strength.crack_time", time = estimate.crack_time)),
         )
         .when_some(estimate.warning, |meter, warning| {
             meter.child(

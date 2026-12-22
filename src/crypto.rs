@@ -40,9 +40,9 @@ pub enum CryptoError {
 impl std::fmt::Display for CryptoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CryptoError::InvalidFormat => write!(f, "Ce fichier n'est pas un coffre valide"),
-            CryptoError::WrongPassword => write!(f, "Mot de passe incorrect"),
-            CryptoError::Kdf => write!(f, "Erreur lors de la dérivation de la clé"),
+            CryptoError::InvalidFormat => f.write_str(&tr!("error.invalid_file")),
+            CryptoError::WrongPassword => f.write_str(&tr!("error.wrong_password")),
+            CryptoError::Kdf => f.write_str(&tr!("error.kdf")),
         }
     }
 }

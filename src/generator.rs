@@ -1,5 +1,7 @@
 //! Générateur de mots de passe et estimation de leur robustesse.
 
+use crate::i18n;
+use gpui_kit::SharedString;
 use rand::RngExt;
 use rand::rand_core::UnwrapErr;
 use rand::rngs::SysRng;
@@ -82,13 +84,13 @@ pub enum Strength {
 }
 
 impl Strength {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> SharedString {
         match self {
-            Strength::VeryWeak => "Très faible",
-            Strength::Weak => "Faible",
-            Strength::Medium => "Moyen",
-            Strength::Strong => "Fort",
-            Strength::Excellent => "Excellent",
+            Strength::VeryWeak => tr!("strength.very_weak"),
+            Strength::Weak => tr!("strength.weak"),
+            Strength::Medium => tr!("strength.medium"),
+            Strength::Strong => tr!("strength.strong"),
+            Strength::Excellent => tr!("strength.excellent"),
         }
     }
 
@@ -109,9 +111,9 @@ impl Strength {
 pub struct Estimate {
     pub level: Strength,
     /// Temps estimé pour casser le mot de passe hors ligne (10 000 essais/s).
-    pub crack_time: String,
+    pub crack_time: SharedString,
     /// Faiblesse détectée (mot courant, suite, date…).
-    pub warning: Option<&'static str>,
+    pub warning: Option<SharedString>,
 }
 
 /// Estimation réaliste avec zxcvbn : dictionnaires, motifs clavier, répétitions,
@@ -138,54 +140,54 @@ pub fn strength(password: &str, user_inputs: &[&str]) -> Estimate {
     Estimate {
         level,
         crack_time: crack_time(log10 - 4.0),
-        warning: entropy.feedback().and_then(|f| f.warning()).map(warning_fr),
+        warning: entropy.feedback().and_then(|f| f.warning()).map(warning_text),
     }
 }
 
 /// Durée lisible à partir de log10(secondes).
-fn crack_time(log10_seconds: f64) -> String {
-    const UNITS: [(f64, &str, &str); 6] = [
-        (60.0, "seconde", "secondes"),
-        (3600.0, "minute", "minutes"),
-        (86_400.0, "heure", "heures"),
-        (2_678_400.0, "jour", "jours"),
-        (32_140_800.0, "mois", "mois"),
-        (3_214_080_000.0, "an", "ans"),
+fn crack_time(log10_seconds: f64) -> SharedString {
+    const UNITS: [(f64, &str); 6] = [
+        (60.0, "time.second"),
+        (3600.0, "time.minute"),
+        (86_400.0, "time.hour"),
+        (2_678_400.0, "time.day"),
+        (32_140_800.0, "time.month"),
+        (3_214_080_000.0, "time.year"),
     ];
     let seconds = 10f64.powf(log10_seconds);
     if seconds < 1.0 {
-        return "moins d'une seconde".into();
+        return tr!("time.instant");
     }
     let mut divisor = 1.0;
-    for (limit, singular, plural) in UNITS {
+    for (limit, unit) in UNITS {
         if seconds < limit {
-            let n = (seconds / divisor).floor() as u64;
-            return format!("{n} {}", if n > 1 { plural } else { singular });
+            let n = (seconds / divisor).floor() as usize;
+            return i18n::plural(unit, n);
         }
         divisor = limit;
     }
-    "des siècles".into()
+    tr!("time.centuries")
 }
 
-fn warning_fr(warning: zxcvbn::feedback::Warning) -> &'static str {
+fn warning_text(warning: zxcvbn::feedback::Warning) -> SharedString {
     use zxcvbn::feedback::Warning::*;
     match warning {
-        StraightRowsOfKeysAreEasyToGuess => "Les rangées de touches sont faciles à deviner",
-        ShortKeyboardPatternsAreEasyToGuess => "Les motifs de clavier courts sont faciles à deviner",
-        RepeatsLikeAaaAreEasyToGuess => "Les répétitions comme « aaa » sont faciles à deviner",
+        StraightRowsOfKeysAreEasyToGuess => tr!("weakness.rows"),
+        ShortKeyboardPatternsAreEasyToGuess => tr!("weakness.patterns"),
+        RepeatsLikeAaaAreEasyToGuess => tr!("weakness.repeats"),
         RepeatsLikeAbcAbcAreOnlySlightlyHarderToGuess => {
-            "Les répétitions comme « abcabc » sont à peine plus sûres que « abc »"
+            tr!("weakness.repeated_groups")
         }
-        ThisIsATop10Password => "C'est l'un des 10 mots de passe les plus utilisés",
-        ThisIsATop100Password => "C'est l'un des 100 mots de passe les plus utilisés",
-        ThisIsACommonPassword => "C'est un mot de passe très courant",
-        ThisIsSimilarToACommonlyUsedPassword => "Ressemble à un mot de passe très courant",
-        SequencesLikeAbcAreEasyToGuess => "Les suites comme « abc » ou « 6543 » sont faciles à deviner",
-        RecentYearsAreEasyToGuess => "Les années récentes sont faciles à deviner",
-        AWordByItselfIsEasyToGuess => "Un mot seul est facile à deviner",
-        DatesAreOftenEasyToGuess => "Les dates sont souvent faciles à deviner",
-        NamesAndSurnamesByThemselvesAreEasyToGuess => "Un nom ou un prénom seul est facile à deviner",
-        CommonNamesAndSurnamesAreEasyToGuess => "Les noms et prénoms courants sont faciles à deviner",
+        ThisIsATop10Password => tr!("weakness.top10"),
+        ThisIsATop100Password => tr!("weakness.top100"),
+        ThisIsACommonPassword => tr!("weakness.common"),
+        ThisIsSimilarToACommonlyUsedPassword => tr!("weakness.similar"),
+        SequencesLikeAbcAreEasyToGuess => tr!("weakness.sequences"),
+        RecentYearsAreEasyToGuess => tr!("weakness.years"),
+        AWordByItselfIsEasyToGuess => tr!("weakness.word"),
+        DatesAreOftenEasyToGuess => tr!("weakness.dates"),
+        NamesAndSurnamesByThemselvesAreEasyToGuess => tr!("weakness.name"),
+        CommonNamesAndSurnamesAreEasyToGuess => tr!("weakness.names"),
     }
 }
 
@@ -221,10 +223,11 @@ mod tests {
 
     #[test]
     fn crack_time_is_readable() {
-        assert_eq!(crack_time(-1.0), "moins d'une seconde");
-        assert_eq!(crack_time(0.0), "1 seconde");
+        // Les tests ne changent jamais la langue : c'est l'anglais, langue par défaut.
+        assert_eq!(crack_time(-1.0), "less than a second");
+        assert_eq!(crack_time(0.0), "1 second");
         assert_eq!(crack_time(2.0), "1 minute");
-        assert_eq!(crack_time(4.0), "2 heures");
-        assert_eq!(crack_time(30.0), "des siècles");
+        assert_eq!(crack_time(4.0), "2 hours");
+        assert_eq!(crack_time(30.0), "centuries");
     }
 }

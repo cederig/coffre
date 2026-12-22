@@ -37,7 +37,7 @@ jobs:
           $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
           $name = "coffre-$version-windows-x64"
           New-Item -ItemType Directory -Path "dist/$name" | Out-Null
-          Copy-Item target/release/coffre.exe, README.md, LICENSE "dist/$name/"
+          Copy-Item target/release/coffre.exe, README.md, README.fr.md, LICENSE "dist/$name/"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           "zip=dist/$name.zip" >> $env:GITHUB_OUTPUT
 

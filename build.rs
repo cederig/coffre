@@ -7,7 +7,7 @@ fn main() {
         resource
             .set_icon("assets/app.coffre.Coffre.ico")
             .set("ProductName", "Coffre")
-            .set("FileDescription", "Coffre — gestionnaire de mots de passe");
+            .set("FileDescription", "Coffre — password manager");
         resource.compile().expect("compilation des ressources Windows");
     }
 }

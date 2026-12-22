@@ -1,11 +1,21 @@
 [Desktop Entry]
 Type=Application
 Name=Coffre
-Comment=Gestionnaire de mots de passe chiffré
+GenericName=Password Manager
+GenericName[de]=Passwortmanager
+GenericName[es]=Gestor de contraseñas
+GenericName[fr]=Gestionnaire de mots de passe
+Comment=Encrypted password manager
+Comment[de]=Verschlüsselter Passwortmanager
+Comment[es]=Gestor de contraseñas cifrado
+Comment[fr]=Gestionnaire de mots de passe chiffré
 Exec=coffre %f
 Icon=app.coffre.Coffre
 Terminal=false
 Categories=Utility;Security;
 MimeType=application/x-coffre;
-Keywords=mot de passe;password;coffre;vault;
+Keywords=password;vault;login;security;
+Keywords[de]=Passwort;Tresor;Anmeldung;Sicherheit;
+Keywords[es]=contraseña;caja fuerte;seguridad;
+Keywords[fr]=mot de passe;coffre;identifiant;sécurité;
 StartupWMClass=app.coffre.Coffre
