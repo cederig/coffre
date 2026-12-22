@@ -7,6 +7,7 @@ use crate::style::{self, hex};
 use crate::vault::{self, Category, Entry, Settings, Vault};
 
 use chrono::{Local, Utc};
+use gpui_kit::base::TextSelection;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon as UiIcon, IndexPath, Sizable as _, TitleBar, WindowExt as _,
     alert::Alert,
@@ -14,7 +15,8 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     dialog::Dialog,
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{self, Input, InputEvent, InputState, Textarea, TextareaState},
+    label::Label,
     notification::Notification,
     scroll::ScrollableElement as _,
     searchable_list::SearchableListItem,
@@ -664,7 +666,7 @@ impl CoffreApp {
         cx.notify();
     }
 
-    fn copy(&mut self, label: &str, value: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy(&mut self, message: &str, value: String, window: &mut Window, cx: &mut Context<Self>) {
         if value.is_empty() {
             return;
         }
@@ -677,8 +679,18 @@ impl CoffreApp {
             window,
             cx,
             Level::Success,
-            format!("{label} copié · effacé dans {} s", CLIPBOARD_TIMEOUT.as_secs()),
+            format!("{message} · effacé dans {} s", CLIPBOARD_TIMEOUT.as_secs()),
         );
+    }
+
+    /// Ctrl+C sur du texte sélectionné à la souris : même effacement automatique que les boutons.
+    fn copy_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = TextSelection::selected_text(window, cx).trim().to_string();
+        if text.is_empty() {
+            cx.propagate();
+        } else {
+            self.copy("Sélection copiée", text, window, cx);
+        }
     }
 
     fn open_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1651,6 +1663,7 @@ impl Render for CoffreApp {
             .on_action(cx.listener(|this, _: &LockVault, window, cx| this.lock(window, cx)))
             .on_action(cx.listener(|this, _: &SaveEntry, window, cx| this.save_entry(window, cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
+            .on_action(cx.listener(|this, _: &input::Copy, window, cx| this.copy_selection(window, cx)))
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.touch()))
             .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| this.touch()))
             .on_scroll(cx.listener(|this, _: &ScrollEvent, _, _| this.touch()))
@@ -2270,7 +2283,7 @@ impl CoffreApp {
                     vec![
                         copy_button("copy-username", "Copier l'identifiant")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.copy("Identifiant", username.clone(), window, cx)
+                                this.copy("Identifiant copié", username.clone(), window, cx)
                             }))
                             .into_any_element(),
                     ],
@@ -2308,7 +2321,7 @@ impl CoffreApp {
                             .into_any_element(),
                         copy_button("copy-password", "Copier le mot de passe")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.copy("Mot de passe", password.clone(), window, cx)
+                                this.copy("Mot de passe copié", password.clone(), window, cx)
                             }))
                             .into_any_element(),
                     ],
@@ -2334,7 +2347,7 @@ impl CoffreApp {
                             .into_any_element(),
                         copy_button("copy-url", "Copier l'adresse")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.copy("Adresse", copy.clone(), window, cx)
+                                this.copy("Adresse copiée", copy.clone(), window, cx)
                             }))
                             .into_any_element(),
                     ],
@@ -2358,13 +2371,30 @@ impl CoffreApp {
         }
 
         if !entry.description.trim().is_empty() {
+            let description = entry.description.clone();
             body = body.child(
                 card(cx)
                     .px(px(18.))
                     .py_4()
                     .gap_2()
-                    .child(section_label("Description", cx))
-                    .child(div().text_sm().child(entry.description.clone())),
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(section_label("Description", cx))
+                            .child(copy_button("copy-description", "Copier la description").on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.copy("Description copiée", description.clone(), window, cx)
+                                },
+                            ))),
+                    )
+                    // Sélectionnable à la souris, pour n'en copier qu'une partie (Ctrl+C).
+                    .child(
+                        Label::new(entry.description.clone())
+                            .id(SharedString::from(format!("description-{id}")))
+                            .selectable(true)
+                            .text_sm()
+                            .line_height(relative(1.6)),
+                    ),
             );
         }
 
