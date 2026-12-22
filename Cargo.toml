@@ -1,6 +1,6 @@
 [package]
 name = "coffre"
-version = "0.2.4"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
 description = "Simple and pleasant encrypted password manager"
