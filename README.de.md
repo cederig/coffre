@@ -37,10 +37,10 @@ Fertige Versionen gibt es auf der Seite [Releases](https://github.com/cederig/co
 
 ### Debian, Ubuntu und Derivate
 
-Laden Sie `coffre_<version>-1_amd64.deb` herunter, dann:
+Laden Sie die neueste Version herunter, [coffre_amd64.deb](https://github.com/cederig/coffre/releases/latest/download/coffre_amd64.deb), dann:
 
 ```sh
-sudo apt install ./coffre_<version>-1_amd64.deb
+sudo apt install ./coffre_amd64.deb
 ```
 
 Das Paket installiert das Programm `/usr/bin/coffre`, den Menüeintrag, das Symbol und den MIME-Typ, sodass sich `.coffre`-Dateien per Doppelklick öffnen. Es läuft unter Ubuntu 22.04 und Debian 12 sowie neueren Versionen. Deinstallation: `sudo apt remove coffre`. Ihre Tresore werden nicht gelöscht.
@@ -63,7 +63,7 @@ Das Snap ist abgeschottet: Es greift nur über die Dateiauswahl auf Ihre Dateien
 
 ### Windows
 
-Laden Sie `coffre-<version>-windows-x64.zip` herunter, entpacken Sie es und starten Sie `coffre.exe`. Eine Installation ist nicht nötig.
+Laden Sie die neueste Version herunter, [coffre-windows-x64.zip](https://github.com/cederig/coffre/releases/latest/download/coffre-windows-x64.zip), entpacken Sie sie und starten Sie `coffre.exe`. Eine Installation ist nicht nötig.
 
 Das Programm ist nicht signiert: Beim ersten Start zeigt Windows SmartScreen eventuell „Der Computer wurde durch Windows geschützt“ an. Klicken Sie auf **Weitere Informationen** und dann auf **Trotzdem ausführen**. Um eine `.coffre`-Datei per Doppelklick zu öffnen, wählen Sie **Öffnen mit…** und dann `coffre.exe`.
 

@@ -132,6 +132,13 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # Copies sans numéro de version : les liens « releases/latest/download/… » du README
+      # mènent ainsi toujours à la dernière version.
+      - name: Copies sans numéro de version
+        run: |
+          cp dist/coffre-*-windows-x64.zip dist/coffre-windows-x64.zip
+          cp dist/coffre_*_amd64.deb dist/coffre_amd64.deb
+
       - name: Publication de la release
         env:
           GH_TOKEN: ${{ github.token }}

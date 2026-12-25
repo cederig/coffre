@@ -37,10 +37,10 @@ Prebuilt versions are on the repository's [Releases](https://github.com/cederig/
 
 ### Debian, Ubuntu and derivatives
 
-Download `coffre_<version>-1_amd64.deb`, then:
+Download the latest version, [coffre_amd64.deb](https://github.com/cederig/coffre/releases/latest/download/coffre_amd64.deb), then:
 
 ```sh
-sudo apt install ./coffre_<version>-1_amd64.deb
+sudo apt install ./coffre_amd64.deb
 ```
 
 The package installs the `/usr/bin/coffre` binary, the menu entry, the icon and the MIME type, so `.coffre` files open with a double-click. It works on Ubuntu 22.04 and Debian 12, and on later versions. To uninstall it: `sudo apt remove coffre`. Your vaults are not deleted.
@@ -63,7 +63,7 @@ The snap is confined: it only reaches your files through the file picker (open, 
 
 ### Windows
 
-Download `coffre-<version>-windows-x64.zip`, extract it and run `coffre.exe`. No installation is needed.
+Download the latest version, [coffre-windows-x64.zip](https://github.com/cederig/coffre/releases/latest/download/coffre-windows-x64.zip), extract it and run `coffre.exe`. No installation is needed.
 
 The executable is not signed: on first launch, Windows SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**. To open a `.coffre` file with a double-click, use **Open with…** and choose `coffre.exe`.
 

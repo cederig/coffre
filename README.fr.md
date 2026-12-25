@@ -37,10 +37,10 @@ Les versions compilées sont sur la page [Releases](https://github.com/cederig/c
 
 ### Debian, Ubuntu et dérivées
 
-Téléchargez `coffre_<version>-1_amd64.deb`, puis :
+Téléchargez la dernière version, [coffre_amd64.deb](https://github.com/cederig/coffre/releases/latest/download/coffre_amd64.deb), puis :
 
 ```sh
-sudo apt install ./coffre_<version>-1_amd64.deb
+sudo apt install ./coffre_amd64.deb
 ```
 
 Le paquet installe le binaire `/usr/bin/coffre`, l'entrée de menu, l'icône et le type MIME : les fichiers `.coffre` s'ouvrent par double-clic. Il fonctionne sur Ubuntu 22.04 et Debian 12, ainsi que sur les versions plus récentes. Pour le désinstaller : `sudo apt remove coffre`. Vos coffres ne sont pas supprimés.
@@ -63,7 +63,7 @@ Le snap est confiné : il n'accède à vos fichiers qu'à travers le sélecteur 
 
 ### Windows
 
-Téléchargez `coffre-<version>-windows-x64.zip`, décompressez-le et lancez `coffre.exe`. Aucune installation n'est nécessaire.
+Téléchargez la dernière version, [coffre-windows-x64.zip](https://github.com/cederig/coffre/releases/latest/download/coffre-windows-x64.zip), décompressez-la et lancez `coffre.exe`. Aucune installation n'est nécessaire.
 
 L'exécutable n'est pas signé : au premier lancement, Windows SmartScreen peut afficher « Windows a protégé votre ordinateur ». Cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Pour ouvrir un fichier `.coffre` par double-clic, utilisez **Ouvrir avec…** et choisissez `coffre.exe`.
 
