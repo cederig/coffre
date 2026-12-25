@@ -46,6 +46,45 @@ jobs:
           name: coffre-windows-x64
           path: ${{ steps.package.outputs.zip }}
 
+      # Paquet pour le Microsoft Store, non signé : le Store le signe lors de la publication.
+      # Il n'est pas joint à la release GitHub (non installable tel quel), seulement gardé en artefact.
+      - name: Paquet MSIX (Microsoft Store)
+        id: msix
+        shell: pwsh
+        env:
+          IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME || 'Coffre.Dev' }}
+          PUBLISHER: ${{ vars.MSIX_PUBLISHER || 'CN=Coffre Dev' }}
+          PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME || 'Coffre' }}
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          $tools = $sdk.DirectoryName
+          $layout = "msix/layout"
+          New-Item -ItemType Directory -Path $layout -Force | Out-Null
+          Copy-Item target/release/coffre.exe, LICENSE $layout
+          Copy-Item packaging/msix/Assets $layout -Recurse
+          (Get-Content packaging/msix/AppxManifest.xml -Raw).
+            Replace('@IDENTITY_NAME@', $env:IDENTITY_NAME).
+            Replace('@PUBLISHER@', $env:PUBLISHER).
+            Replace('@PUBLISHER_DISPLAY_NAME@', $env:PUBLISHER_DISPLAY_NAME).
+            Replace('@VERSION@', "$version.0") |
+            Set-Content "$layout/AppxManifest.xml" -Encoding utf8
+          # Index des ressources : choix de la taille d'icône selon l'affichage.
+          & "$tools\makepri.exe" createconfig /cf msix/priconfig.xml /dq en-US /pv 10.0.0 /o
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$tools\makepri.exe" new /pr $layout /cf msix/priconfig.xml /mn "$layout/AppxManifest.xml" /of "$layout/resources.pri" /o
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $msix = "msix/coffre-$version-x64.msix"
+          & "$tools\makeappx.exe" pack /d $layout /p $msix /o
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "msix=$msix" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: store-msix-x64
+          path: ${{ steps.msix.outputs.msix }}
+
   deb:
     # Ubuntu 22.04 : glibc 2.35, le paquet s'installe donc aussi sur les distributions plus anciennes.
     runs-on: ubuntu-22.04
@@ -130,6 +169,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: coffre-*
           merge-multiple: true
 
       # Copies sans numéro de version : les liens « releases/latest/download/… » du README
