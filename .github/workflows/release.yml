@@ -73,6 +73,11 @@ jobs:
           # Index des ressources : choix de la taille d'icône selon l'affichage.
           & "$tools\makepri.exe" createconfig /cf msix/priconfig.xml /dq en-US /pv 10.0.0 /o
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Pas de découpage par taille (réservé aux bundles) : un seul resources.pri dans le paquet.
+          $config = [xml](Get-Content msix/priconfig.xml)
+          $packaging = $config.SelectSingleNode('//packaging')
+          if ($packaging) { [void]$packaging.ParentNode.RemoveChild($packaging) }
+          $config.Save("$PWD/msix/priconfig.xml")
           & "$tools\makepri.exe" new /pr $layout /cf msix/priconfig.xml /mn "$layout/AppxManifest.xml" /of "$layout/resources.pri" /o
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $msix = "msix/coffre-$version-x64.msix"
