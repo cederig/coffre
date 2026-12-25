@@ -7,11 +7,12 @@ description: |
   - Entries with title, username, password, URL, description, tags and category
   - Custom categories, favorites and instant search
   - Password generator and realistic strength meter (zxcvbn)
+  - Open or create as many .coffre vault files as you like
   - Export and import of .coffre files, with an optional export password
   - Clipboard cleared after 30 seconds, automatic locking
   - Dark and light themes
 
-  The vault is stored in ~/snap/coffre/common/data/main.coffre.
+  By default, the vault is stored in ~/snap/coffre/common/data/main.coffre.
 
   Français : Coffre garde vos identifiants dans un fichier chiffré : catégories, favoris, générateur de mots de passe, export et import, verrouillage automatique.
 
