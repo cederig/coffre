@@ -55,4 +55,6 @@ assets = [
     ["app.coffre.Coffre.xml", "usr/share/mime/packages/", "644"],
     ["README.md", "usr/share/doc/coffre/", "644"],
     ["README.fr.md", "usr/share/doc/coffre/", "644"],
+    ["README.de.md", "usr/share/doc/coffre/", "644"],
+    ["README.es.md", "usr/share/doc/coffre/", "644"],
 ]

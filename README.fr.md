@@ -1,6 +1,6 @@
 # Coffre
 
-[English](README.md) · **Français**
+[English](README.md) · **Français** · [Deutsch](README.de.md) · [Español](README.es.md)
 
 Gestionnaire de mots de passe pour Linux et Windows, écrit en Rust avec [GPUI](https://www.gpui.rs) (le moteur d'interface de Zed) et les composants de [GPUI Kit](https://gpui-kit.com).
 

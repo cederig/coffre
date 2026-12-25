@@ -1,8 +1,8 @@
 # Coffre
 
-**English** · [Français](README.fr.md)
+**English** · [Français](README.fr.md) · [Deutsch](README.de.md) · [Español](README.es.md)
 
-A password manager for Linux and Windows, written in Rust with [GPUI](https://www.gpui.rs) (the UI engine behind Zed) and the [GPUI Kit](https://gpui-kit.com) components. "Coffre" is French for "safe".
+A password manager for Linux and Windows, written in Rust with [GPUI](https://www.gpui.rs) (the UI engine behind Zed) and the [GPUI Kit](https://gpui-kit.com) components. "Coffre" is French for "chest", as in *coffre-fort*, a safe.
 
 ## Features
 
